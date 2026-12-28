@@ -18,7 +18,7 @@ const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 
-fn page(p: Page) -> (char, &'static str) {
+pub fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),

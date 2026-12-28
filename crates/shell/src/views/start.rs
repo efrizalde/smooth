@@ -102,6 +102,9 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
+    if searching(st) {
+        return rows(ui, a);
+    }
     ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
     if pins.is_empty() {
@@ -149,18 +152,36 @@ pub fn hints(ui: &mut Ui, mut foot: Rect, keys: &[(&str, &str)]) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
 }
+/// The words after a slash are a list to go through to its end; of anything else the best few are enough.
+fn all_words(st: &State) -> bool {
+    smooth_core::slash::typed(st.draft(Field::Search)).is_some()
+}
+/// How many results can be chosen.
+pub fn shown(st: &State) -> usize {
+    st.results.len().min(if all_words(st) { usize::MAX } else { ROWS })
+}
 /// The results, one below the other, or a word that there are none.
-pub fn list(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+pub fn list(ui: &mut Ui, a: Rect) {
+    let st = ui.st;
     if smooth_core::command::typed(st.draft(Field::Search)) == Some("") {
         ui.empty(a, g::CODE, tr("Start with “>” to run a command in a terminal."), "");
         return;
     }
     if st.results.is_empty() {
-        ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
+        use smooth_core::slash::{typed, Typed, Word};
+        let nobody = matches!(typed(st.draft(Field::Search)), Some(Typed::Word(Word::Agents, "")));
+        ui.empty(a, g::SEARCH, if nobody { tr("No agents at work") } else { tr("Nothing found") }, st.draft(Field::Search));
         return;
     }
-    for (i, h) in st.results.iter().take(ROWS).enumerate() {
+    if shown(st) > ROWS {
+        ui.out.body = Some((a, shown(st) as f32 * ROW));
+    } else {
+        rows(ui, a);
+    }
+}
+pub fn rows(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for (i, h) in st.results.iter().take(shown(st)).enumerate() {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
         if i == st.selected {

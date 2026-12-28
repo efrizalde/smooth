@@ -1,14 +1,23 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
+use crate::views::bar::doing;
+use crate::views::launcher;
+use crate::views::quick::mode_name;
+use crate::views::settings::page;
+use smooth_core::agents::Phase;
 use smooth_core::bookmarks::Bookmark;
 use smooth_core::command::{self, Shell};
+use smooth_core::config::Theme;
+use smooth_core::date::countdown;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
+use smooth_core::slash::{self, Group, Typed, Word};
 use smooth_core::{calc, query, quickadd, search};
 use smooth_platform::stats::Program;
 use smooth_platform::util::file_stem;
+use std::rc::Rc;
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -102,6 +111,11 @@ fn key(h: &Hit) -> Option<String> {
         (Act::Open(w), _) if h.sub == smooth_core::APP => Some(format!("{w:?}")),
         (Act::Focus, _) => Some("Focus".into()),
         (Act::ColorPicker, _) => Some("ColorPicker".into()),
+        // By the word alone: what followed it was typed.
+        (Act::Fill(t), _) => match slash::typed(t) {
+            Some(Typed::Word(w, _)) => Some(format!("/{}", w.entry().word)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -199,6 +213,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if q.is_empty() {
         return vec![];
     }
+    if let Some(t) = slash::typed(q) {
+        return words(st, q, t);
+    }
     if let Some(c) = command::typed(q) {
         // The field takes no more than this, so the end may be missing, and half a command may do anything.
         let whole = query.chars().count() < TextBox::MOST;
@@ -249,12 +266,29 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
-    for (name, glyph, act) in commands {
+    for (name, glyph, act) in commands.clone() {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
         if let Some(s) = search::score(named, tr(name)).max(search::score(named, name)) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
+        }
+    }
+    for e in slash::ALL {
+        // Some are listed above already. The weather is only there once it has arrived, its card at any time.
+        if commands.iter().any(|c| c.0 == e.name && (c.0 != "Weather" || st.weather.is_some())) {
+            continue;
+        }
+        if let Some(s) = search::score(named, tr(e.name)).max(search::score(named, e.name)) {
+            let fill = || (Act::Fill(format!("/{} ", e.word)), String::new());
+            let (act, why) = match action(st, e.is, "").filter(|_| !e.is.shows()) {
+                // What cannot be done now says why.
+                Some(h) if matches!(h.act, Act::None) => (h.act, h.sub),
+                Some(h) => (h.act, String::new()),
+                None => fill(),
+            };
+            let sub = if why.is_empty() { smooth_core::APP } else { &why };
+            v.push(hit(tr(e.name), sub, IconRef::Glyph(glyph(e.is)), tr("Command"), act, s - 30));
         }
     }
     for (name, url, glyph) in PAGES {
@@ -278,13 +312,227 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     sort(&mut v);
     v
 }
+fn glyph(w: Word) -> char {
+    match w {
+        Word::Music | Word::Play => g::PLAY,
+        Word::Next => g::NEXT,
+        Word::Previous => g::PREV,
+        Word::Sound => g::VOLUME[3],
+        Word::Mute => g::MUTE,
+        Word::Weather | Word::Light => g::SUN,
+        Word::Calendar | Word::Add => g::CALENDAR,
+        Word::Todo => g::TODO,
+        Word::Timer => g::TIMER,
+        Word::Stop => g::STOP,
+        Word::Focus => g::FOCUS,
+        Word::Notes | Word::Clear => g::BELL,
+        Word::Quiet | Word::Dark => g::MOON,
+        Word::Code => g::KEY,
+        Word::Clips => g::STASH,
+        Word::Limits => g::BOLT,
+        Word::Agents => g::PERSON,
+        Word::Github => g::CODE,
+        Word::ScreenTime => g::CLOCK,
+        Word::Settings | Word::Quick => g::SETTINGS,
+        Word::Wifi => g::WIFI[4],
+        Word::Bluetooth => g::BLUETOOTH,
+        Word::Brightness => g::SUN,
+        Word::Power | Word::Balanced => g::POWER,
+        Word::Efficiency => g::LEAF,
+        Word::Performance => g::SPEED,
+        Word::Cpu => g::CPU,
+        Word::Memory => g::MEMORY,
+        Word::Disks => g::DISK,
+        Word::Network => g::NETWORK,
+        Word::Tray => g::APPS,
+        Word::Wallpaper => g::PICTURE,
+    }
+}
+/// The word and its short form, as the list of words shows them. Made once, as a kind of result is never made anew.
+fn said(w: Word) -> &'static str {
+    static SAID: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let both = |e: &slash::Entry| if e.short.is_empty() { format!("/{}", e.word) } else { format!("/{}  /{}", e.word, e.short) };
+        slash::ALL.iter().map(both).collect()
+    });
+    slash::ALL.iter().position(|e| e.is == w).map_or("", |i| &SAID[i])
+}
+
+/// What Enter does with a word and what follows it. `None`: nothing but to show its card.
+fn action(st: &State, w: Word, arg: &str) -> Option<Hit> {
+    use smooth_platform::media::Cmd;
+    use smooth_platform::power::Mode;
+    let row = |title: &str, sub: &str, act: Act| hit(title, sub, IconRef::Glyph(glyph(w)), tr("Command"), act, 0);
+    let done = |title: &str, sub: &str, act: Act| row(title, sub, Act::Slash(Box::new(act), None));
+    let back = |title: &str, sub: &str, act: Act| row(title, sub, Act::Slash(Box::new(act), Some(w)));
+    let name = tr(w.entry().name);
+    let no = |why: &str| row(name, why, Act::None);
+    let on_off = |on: bool| if on { tr("On") } else { tr("Off") };
+    let percent = |v: f32| smooth_core::i18n::percent((v * 100.0).round());
+    let timer = st.timer.as_ref().map(|t| countdown(t.left().as_secs() as i64)).unwrap_or_default();
+    let example = || {
+        let fill = format!("/{} ", w.entry().word);
+        row(name, &format!("{fill}{}", w.entry().example), Act::Fill(fill))
+    };
+    Some(match w {
+        Word::Play | Word::Next | Word::Previous => {
+            let Some(t) = &st.track else { return Some(no(tr("Nothing is playing"))) };
+            let (cmd, can) = match w {
+                Word::Next => (Cmd::Next, t.can_next),
+                Word::Previous => (Cmd::Prev, t.can_prev),
+                _ => (Cmd::Toggle, true),
+            };
+            let song = [t.title.as_str(), t.artist.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            if can {
+                done(name, &song, Act::Media(cmd))
+            } else {
+                no(tr("Not available"))
+            }
+        }
+        Word::Mute | Word::Sound => {
+            let v = if w == Word::Sound { Some(slash::level(arg, st.sound.volume)?) } else { None };
+            let Some(out) = st.sound.devices.iter().find(|d| d.id == st.sound.device) else { return Some(no(tr("No output"))) };
+            let now = if st.sound.muted { tr("Muted").to_string() } else { percent(st.sound.volume) };
+            match v {
+                Some(v) => back(&format!("{name}: {}", percent(v)), &now, Act::Level(Slide::Volume, v)),
+                None => done(if st.sound.muted { tr("Unmute") } else { name }, &format!("{} · {now}", out.name), Act::Mute),
+            }
+        }
+        Word::Brightness => {
+            // Only the screen the search is on, as in the quick settings.
+            let Some(s) = st.screens.iter().find(|s| s.monitor == st.monitor) else { return Some(no(tr("Not available"))) };
+            match slash::level(arg, s.level) {
+                Some(v) => done(&format!("{name}: {}", percent(v)), &percent(s.level), Act::Level(Slide::Brightness(s.monitor), v)),
+                None => {
+                    let mut h = example();
+                    h.title = format!("{name}: {}", percent(s.level));
+                    h
+                }
+            }
+        }
+        Word::Add | Word::Todo => {
+            let field = if w == Word::Add { Field::Agenda } else { Field::Todo };
+            let Some(e) = quickadd::parse(arg, st.today(), st.today()) else { return (w == Word::Add).then(example) };
+            let when = [(e.day != st.today()).then(|| smooth_core::i18n::long_date(e.day)), e.minutes.map(|m| st.clock(m))];
+            let when = when.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            // With a time, a to-do is an appointment.
+            let what = if w == Word::Add || e.minutes.is_some() { tr("Add an appointment") } else { tr("Add a to-do") };
+            let then = if w == Word::Add { Word::Calendar } else { Word::Todo };
+            row(&format!("{what}: {}", e.title), &when, Act::Slash(Box::new(Act::Jot(field, arg.into())), Some(then)))
+        }
+        Word::Timer => {
+            let s = quickadd::duration(arg)?;
+            done(&format!("{name} {}", smooth_core::i18n::exact(s)), &timer, Act::Timer(s))
+        }
+        Word::Stop if st.timer.is_some() => done(name, &timer, Act::TimerStop),
+        Word::Stop => no(tr("Not available")),
+        Word::Focus => done(&format!("{name} {}", smooth_core::i18n::exact(st.cfg.home.focus_minutes * 60)), &timer, Act::Focus),
+        Word::Quiet => {
+            let is = st.cfg.alerts.do_not_disturb;
+            let to = slash::switch(arg).unwrap_or(!is);
+            done(&format!("{name}: {}", on_off(to)), on_off(is), Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = to)))
+        }
+        Word::Clear if st.notes.is_empty() => no(tr("No notifications")),
+        Word::Clear => done(name, &st.notes.len().to_string(), Act::NotesClear),
+        Word::Code => match &st.code {
+            Some(c) => done(name, &format!("{} · {}", c.digits, c.from), Act::CopyCode),
+            None => no(tr("Not available")),
+        },
+        Word::Wifi | Word::Bluetooth => {
+            let to = slash::switch(arg)?;
+            let is = if w == Word::Wifi { st.net.wifi } else { st.net.bluetooth };
+            let Some(is) = is else { return Some(no(tr("Not available"))) };
+            back(&format!("{name}: {}", on_off(to)), on_off(is), if w == Word::Wifi { Act::Wifi(to) } else { Act::Bluetooth(to) })
+        }
+        Word::Dark | Word::Light => {
+            let dark = w == Word::Dark;
+            let theme = if dark { Theme::Dark } else { Theme::Light };
+            done(name, if st.pal.dark == dark { tr("On") } else { "" }, Act::Set(Rc::new(move |c| c.look.theme = theme)))
+        }
+        Word::Efficiency | Word::Balanced | Word::Performance => {
+            let Some(is) = st.mode else { return Some(no(tr("Not available"))) };
+            let to = match w {
+                Word::Efficiency => Mode::Efficiency,
+                Word::Balanced => Mode::Balanced,
+                _ => Mode::Performance,
+            };
+            done(name, mode_name(is), Act::Mode(to))
+        }
+        _ => return None,
+    })
+}
+
+/// The pages of the settings, found by their names.
+fn settings_pages(part: &str) -> Vec<Hit> {
+    let found = Page::ALL.into_iter().filter(|p| part.is_empty() || search::score(part, page(*p).1).is_some());
+    found.map(|p| hit(page(p).1, "", IconRef::Glyph(page(p).0), tr("Settings"), Act::Open(What::Settings(p)), 0)).collect()
+}
+/// The agents that wait, work or have failed.
+fn agents(st: &State, part: &str) -> Vec<Hit> {
+    let busy = st.agents.iter().flatten().filter(|a| a.phase.waits() || matches!(a.phase, Phase::Working | Phase::Failed));
+    busy.filter(|a| part.is_empty() || search::score(part, &a.title).is_some())
+        .map(|a| {
+            let icon = match a.phase {
+                Phase::Working => g::PERSON,
+                Phase::Failed => g::CLOSE,
+                _ => g::BELL,
+            };
+            let sub = [doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+            hit(&a.title, &sub, IconRef::Glyph(icon), tr("Agents"), Act::Agent(a.id.clone()), 0)
+        })
+        .collect()
+}
+
+/// What a query that starts with a slash finds: words, or what one of them stands for. No files, pages or web.
+fn words(st: &State, query: &str, typed: Typed) -> Vec<Hit> {
+    let part = match typed {
+        Typed::Word(Word::Settings, arg) => return settings_pages(arg),
+        Typed::Word(Word::Agents, arg) => return agents(st, arg),
+        Typed::Word(w, arg) => {
+            let show = || {
+                // The card is there already in the search in the middle of the screen.
+                let card = launcher::card(query);
+                let open = w.shows() && card.is_some() && st.card != card;
+                open.then(|| hit(tr(w.entry().name), tr(w.entry().group.name()), IconRef::Glyph(glyph(w)), said(w), Act::Fill(query.into()), 0))
+            };
+            return action(st, w, arg).or_else(show).into_iter().collect();
+        }
+        Typed::Part(part) => part.to_lowercase(),
+    };
+    // Those that begin with it come first, then those with such a name, each in the order of the groups.
+    let rank = |e: &slash::Entry| {
+        if e.word.starts_with(&part) || e.short.starts_with(&part) {
+            Some(0)
+        } else {
+            search::score(&part, tr(e.name)).max(search::score(&part, e.name)).map(|_| 1)
+        }
+    };
+    let mut found: Vec<_> = Group::ALL.iter().flat_map(|g| slash::ALL.iter().filter(move |e| e.group == *g)).filter_map(|e| Some((rank(e)?, e))).collect();
+    found.sort_by_key(|f| f.0);
+    found
+        .into_iter()
+        .map(|(_, e)| {
+            let group = tr(e.group.name());
+            let fill = format!("/{} ", e.word);
+            let mut sub = if e.example.is_empty() { group.to_string() } else { format!("{group} · {fill}{}", e.example) };
+            let mut act = Act::Fill(fill);
+            // An action that needs nothing more is done at once.
+            if let Some(h) = action(st, e.is, "").filter(|_| !e.is.shows() && e.example.is_empty()) {
+                if matches!(h.act, Act::None) {
+                    sub = format!("{group} · {}", h.sub);
+                }
+                act = h.act;
+            }
+            hit(tr(e.name), &sub, IconRef::Glyph(glyph(e.is)), said(e.is), act, 0)
+        })
+        .collect()
+}
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
 }
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier, with the score they came with.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
-    if !v.is_empty() && command::typed(query).is_none() {
+    if !v.is_empty() && command::typed(query).is_none() && slash::typed(query).is_none() {
         v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
         sort(&mut v);
     }
@@ -422,6 +670,132 @@ mod tests {
         let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
+    /// A day on which everything can be done.
+    fn busy() -> State {
+        let mut st = state();
+        st.track = Some(smooth_platform::media::Track { title: "Song".into(), playing: true, can_next: true, can_prev: true, ..track() });
+        st.sound.device = "a".into();
+        st.sound.devices = vec![smooth_platform::audio::Device { id: "a".into(), name: "Desk".into(), headphones: false }];
+        st.sound.volume = 0.5;
+        st.screens = vec![smooth_platform::power::Screen { monitor: st.monitor, level: 0.3 }];
+        st.net.wifi = Some(true);
+        st.net.bluetooth = Some(false);
+        st.mode = Some(smooth_platform::power::Mode::Balanced);
+        st.timer = Some(Timer { total: 60, ends: std::time::Instant::now(), paused: None, focus: false });
+        st.notes = vec![smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None }];
+        st.code = Some(Code { digits: "123456".into(), from: "Messages".into(), copied: false, until: std::time::Instant::now() });
+        st
+    }
+    fn track() -> smooth_platform::media::Track {
+        smooth_platform::media::Track {
+            app: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            at: std::time::Instant::now(),
+            can_next: false,
+            can_prev: false,
+            can_seek: false,
+            sources: 1,
+        }
+    }
+    /// What Enter on the first result would do, and the word the search goes back to.
+    fn enter(st: &State, q: &str) -> (Act, Option<Word>) {
+        match results(st, q).remove(0).act {
+            Act::Slash(act, back) => (*act, back),
+            other => (other, None),
+        }
+    }
+    #[test]
+    fn every_action_word_gives_a_row_or_a_reason() {
+        for st in [state(), busy()] {
+            for e in slash::ALL.iter().filter(|e| !e.is.shows()) {
+                let v = results(&st, &format!("/{}", e.word));
+                assert_eq!(v.len(), 1, "{}", e.word);
+                assert!(!v[0].title.is_empty() && (!matches!(v[0].act, Act::None) || !v[0].sub.is_empty()), "{} says nothing", e.word);
+            }
+        }
+    }
+    #[test]
+    fn a_word_does_what_it_says() {
+        let st = busy();
+        let level = |q: &str| match enter(&st, q) {
+            (Act::Level(s, v), back) => (s, (v * 100.0).round() as i32, back),
+            _ => panic!("{q} sets nothing"),
+        };
+        assert_eq!(level("/vol 40"), (Slide::Volume, 40, Some(Word::Sound)));
+        assert_eq!(level("/v +10"), (Slide::Volume, 60, Some(Word::Sound)));
+        assert_eq!(level("/bright 60"), (Slide::Brightness(st.monitor), 60, None));
+        use smooth_platform::media::Cmd;
+        assert!(matches!(enter(&st, "/play"), (Act::Media(Cmd::Toggle), None)));
+        assert!(matches!(enter(&st, "/nx"), (Act::Media(Cmd::Next), None)));
+        assert!(matches!(enter(&st, "/prev"), (Act::Media(Cmd::Prev), None)));
+        assert!(matches!(enter(&st, "/mute"), (Act::Mute, None)));
+        assert!(matches!(enter(&st, "/timer 10"), (Act::Timer(600), None)));
+        assert!(matches!(enter(&st, "/tm 1h 30m"), (Act::Timer(5400), None)));
+        assert!(matches!(enter(&st, "/stop"), (Act::TimerStop, None)));
+        assert!(matches!(enter(&st, "/focus"), (Act::Focus, None)));
+        assert!(matches!(enter(&st, "/clear"), (Act::NotesClear, None)));
+        assert!(matches!(enter(&st, "/code"), (Act::CopyCode, None)));
+        assert!(matches!(enter(&st, "/wifi off"), (Act::Wifi(false), Some(Word::Wifi))));
+        assert!(matches!(enter(&st, "/bt on"), (Act::Bluetooth(true), Some(Word::Bluetooth))));
+        assert!(matches!(enter(&st, "/eco"), (Act::Mode(smooth_platform::power::Mode::Efficiency), None)));
+        assert!(matches!(enter(&st, "/fast"), (Act::Mode(smooth_platform::power::Mode::Performance), None)));
+        for (q, check) in [("/dnd", 0), ("/dark", 1), ("/light", 2)] {
+            let (Act::Set(f), None) = enter(&st, q) else { panic!("{q}") };
+            let mut cfg = st.cfg.clone();
+            f(&mut cfg);
+            assert!([cfg.alerts.do_not_disturb, cfg.look.theme == Theme::Dark, cfg.look.theme == Theme::Light][check], "{q}");
+        }
+        assert!(matches!(enter(&st, "/todo buy milk"), (Act::Jot(Field::Todo, t), Some(Word::Todo)) if t == "buy milk"));
+        assert!(matches!(enter(&st, "/add dentist 3pm tomorrow"), (Act::Jot(Field::Agenda, t), Some(Word::Calendar)) if t == "dentist 3pm tomorrow"));
+        assert_eq!(results(&st, "/add dentist 3pm tomorrow")[0].title, "Add an appointment: dentist");
+        assert_eq!(results(&st, "/todo call mum 5pm")[0].title, "Add an appointment: call mum", "with a time it is one");
+        // Nothing is run that was not understood.
+        for q in ["/vol loud", "/wifi maybe", "/timer soon", "/todo"] {
+            assert!(results(&st, q).iter().all(|h| matches!(h.act, Act::Fill(_))), "{q}");
+        }
+        // A card that is there already needs no row to lead to it.
+        let mut shown = busy();
+        shown.card = launcher::card("/w");
+        assert!(results(&shown, "/w").is_empty() && matches!(&results(&st, "/w")[..], [h] if matches!(h.act, Act::Fill(_))));
+    }
+    #[test]
+    fn a_slash_is_not_a_search_of_anything_else() {
+        let mut st = marked(&[("Weather and music", "https://weather.example/music")]);
+        add(&mut st, &["Music Weather"]);
+        let file = file_hit(&st, &file("music.txt"));
+        for q in ["/", "/mu", "/music", "/weather tomorrow", "/nothing like it", "/usr/bin"] {
+            let v = refresh(&st, q, std::slice::from_ref(&file));
+            assert!(v.iter().all(|h| !matches!(h.act, Act::Url(_) | Act::Launch(_))), "{q}");
+        }
+        assert_eq!(results(&st, "/").len(), slash::ALL.len());
+        assert_eq!(titles(&st, "/we")[0], "Weather");
+        let music = results(&st, "/").remove(0);
+        assert_eq!((music.title.as_str(), music.kind), ("Music", "/music  /m"));
+        assert!(results(&st, "/add").remove(0).sub.ends_with("/add dentist 3pm tomorrow"));
+    }
+    #[test]
+    fn words_are_found_by_their_names_too() {
+        let st = busy();
+        let v = results(&st, "music");
+        let h = v.iter().find(|h| h.title == "Music" && h.kind == "Command").unwrap();
+        assert!(matches!(&h.act, Act::Fill(t) if t == "/music "));
+        assert_eq!(titles(&st, "settings").iter().filter(|t| *t == "Settings").count(), 1, "not twice");
+    }
+    #[test]
+    fn a_word_is_learned_but_never_what_followed_it() {
+        let st = busy();
+        for q in ["/todo buy milk", "/add dentist 3pm", "/vol 40", "/timer 10", "/dnd"] {
+            assert_eq!(key(&results(&st, q)[0]), None, "{q}");
+        }
+        for (q, k) in [("/c secret words", "/clipboard"), ("/w", "/weather"), ("/mus", "/music")] {
+            assert_eq!(key(&results(&st, q)[0]).as_deref(), Some(k), "{q}");
+        }
+    }
     #[test]
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
@@ -489,7 +863,9 @@ mod tests {
         }
         for (q, k) in [
             ("notep", "notepad"),
-            ("wallpaper", "ms-settings:personalization-background"),
+            // A word of Smooth comes before the page of Windows with the same name.
+            ("wallpaper", "/wallpaper"),
+            ("date and time", "ms-settings:dateandtime"),
             ("windows security", "windowsdefender:"),
             ("screenshot", "ms-screenclip:"),
             ("clipboard", "Clips"),

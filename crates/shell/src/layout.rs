@@ -137,6 +137,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn the_field_stays_where_it_is_under_every_card() {
+        for (w, h) in [(1920.0, 1080.0), (1536.0, 960.0), (1097.0, 617.0), (3440.0, 1440.0), (500.0, 300.0)] {
+            let (ctx, mut st) = screen(w, h);
+            let empty = launcher(ctx, search::size(&st, ctx));
+            for e in smooth_core::slash::ALL {
+                let typed = format!("/{}", e.word);
+                st.card = search::card(&typed);
+                st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(&typed));
+                let r = launcher(ctx, search::size(&st, ctx));
+                assert_eq!((r.x, r.y, r.w), (empty.x, empty.y, empty.w), "{typed} on {w}x{h}");
+                assert!(r.h >= empty.h && r.bottom() <= h, "{typed} on {w}x{h}");
+            }
+        }
+    }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }

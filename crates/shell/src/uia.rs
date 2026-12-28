@@ -144,7 +144,7 @@ pub fn publish(a: &App) {
     let all: HashMap<_, _> = all.collect();
     SNAPS.set(all);
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
-    let chosen = match a.panel() {
+    let chosen = match a.viewing() {
         Some(What::Start | What::Launcher) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, crate::search::spoken(h))),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),

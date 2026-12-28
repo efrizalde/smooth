@@ -11,6 +11,7 @@ use smooth_core::feeds::{Town, Weather};
 use smooth_core::habit::Habits;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
+use smooth_core::slash::Word;
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -50,6 +51,17 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// One part of Home on its own, as a card in the search.
+    Part(Part),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Music,
+    Timer,
+    Calendar,
+    Todo,
+    Notes,
 }
 
 impl What {
@@ -235,6 +247,14 @@ pub enum Act {
     Submit(Field),
     Slide(Slide),
     Result(usize),
+    /// Put this in the search field, as if it had been typed.
+    Fill(String),
+    /// A slider set from the search.
+    Level(Slide, f32),
+    /// A to-do or an appointment typed in the search.
+    Jot(Field, String),
+    /// Something chosen for a word after a slash. Afterwards the search goes back to that word, or closes without one.
+    Slash(Box<Act>, Option<Word>),
     Session(Session),
     Wifi(bool),
     RefreshWifi,
@@ -459,6 +479,8 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    /// What the search in the middle of the screen shows below its field.
+    pub card: Option<What>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -545,6 +567,7 @@ impl State {
             drafts: Default::default(),
             field: None,
             results: vec![],
+            card: None,
             clips: vec![],
             sort: Sort::All,
             selected: 0,

@@ -4,7 +4,7 @@ use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
-use crate::views::topic;
+use crate::views::{launcher, topic};
 use smooth_core::command::Shell;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -46,6 +46,12 @@ impl App {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
+            }
+            // What has a card stays in the box, such as the way to another page of the quick settings.
+            Act::Open(w) if self.panel() == Some(&What::Launcher) && !matches!(at.slot, Slot::Bar(_)) && launcher::word_of(&w).is_some() => {
+                if let Some(word) = launcher::word_of(&w) {
+                    self.fill(&format!("/{} ", word.entry().word));
+                }
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
@@ -262,6 +268,38 @@ impl App {
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
             Act::Result(i) => self.open_result(i, false, at),
+            Act::Fill(text) => {
+                // Start has no room for cards, so a word with one opens in the middle of the screen.
+                if self.panel() == Some(&What::Start) && launcher::card(&text).is_some() {
+                    self.open(What::Launcher, Some(at.monitor), None);
+                }
+                self.fill(&text);
+            }
+            Act::Level(slide, v) => self.slide_to(&slide, v),
+            Act::Jot(field, text) => {
+                self.st.day = self.st.today();
+                self.st.drafts.insert(field, TextBox::new(&text));
+                self.submit(field);
+            }
+            Act::Slash(act, back) => {
+                let added = match &*act {
+                    Act::Jot(Field::Agenda, t) => quickadd::parse(t, self.st.today(), self.st.today()).map(|e| e.day),
+                    _ => None,
+                };
+                self.act(*act, at);
+                // A timer has closed the search already.
+                if !self.panel().is_some_and(What::searches) {
+                    return;
+                }
+                match back {
+                    Some(word) => self.fill(&format!("/{} ", word.entry().word)),
+                    None => self.close(true),
+                }
+                // The calendar opens at today; it should show what was just added.
+                if let Some(day) = added {
+                    self.st.day = day;
+                }
+            }
             Act::ForgetHabits => {
                 self.st.habits.clear();
                 // Names of files may also be in what is left of a damaged one.
@@ -438,6 +476,14 @@ impl App {
         }
     }
 
+    /// Put a text in the search field as if it had been typed.
+    fn fill(&mut self, text: &str) {
+        self.show_focus(None);
+        self.st.drafts.insert(Field::Search, TextBox::new(text));
+        self.set_field(Some(Field::Search));
+        self.dirty |= topic::EDIT;
+        self.edited(Field::Search);
+    }
     fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }

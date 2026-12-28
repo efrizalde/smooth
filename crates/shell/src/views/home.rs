@@ -100,31 +100,66 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        list(ui, a.cut_top(LIST), on);
         a.cut_top(10.0);
-        if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
-            list.cut_bottom(6.0);
-        }
-        let rows = rows(st, on);
-        if rows == 0 {
-            match on {
-                Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
-                Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
-                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
-                    let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
-                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
-                }
-                Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
-            }
-        } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
-        }
     }
     if h.calendar {
         calendar(ui, a);
+    }
+}
+
+/// The list of one tab, with the field that adds to it.
+fn list(ui: &mut Ui, mut list: Rect, on: Tab) {
+    let st = ui.st;
+    if on == Tab::Todo {
+        ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+        list.cut_bottom(6.0);
+    }
+    let rows = rows(st, on);
+    if rows == 0 {
+        match on {
+            Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
+            Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
+            Tab::Notes if st.notes_denied => {
+                ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
+                let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
+                ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
+            }
+            Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
+        }
+    } else {
+        let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
+        ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+    }
+}
+
+/// How large a part is on its own, in the search.
+pub fn part_size(st: &State, part: Part) -> (f32, f32) {
+    let h = match part {
+        Part::Music if st.track.is_some() => 116.0,
+        Part::Music => 90.0,
+        Part::Timer => 52.0,
+        Part::Calendar => 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0,
+        Part::Todo | Part::Notes => 300.0,
+    };
+    (W, h + 2.0 * PAD)
+}
+pub fn part(ui: &mut Ui, part: Part) {
+    let a = ui.p.area().inset(PAD, PAD);
+    match part {
+        Part::Music if ui.st.track.is_some() => media(ui, a),
+        Part::Music => ui.empty(a, g::PLAY, tr("Nothing is playing"), ""),
+        Part::Timer => timer(ui, a),
+        Part::Calendar => calendar(ui, a),
+        Part::Todo => list(ui, a, Tab::Todo),
+        Part::Notes => list(ui, a, Tab::Notes),
+    }
+}
+pub fn part_body(ui: &mut Ui, part: Part) {
+    match part {
+        Part::Todo => list_body(ui, Tab::Todo),
+        Part::Notes => list_body(ui, Tab::Notes),
+        _ => {}
     }
 }
 
@@ -279,8 +314,12 @@ pub fn ago(st: &State, utc: i64) -> String {
 }
 
 pub fn body(ui: &mut Ui) {
+    if let Some(t) = tab(ui.st) {
+        list_body(ui, t);
+    }
+}
+fn list_body(ui: &mut Ui, t: Tab) {
     let (st, c) = (ui.st, ui.c);
-    let Some(t) = tab(st) else { return };
     let mut a = ui.p.area();
     let h = row_height(t);
     match t {

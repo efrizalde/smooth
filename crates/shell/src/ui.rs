@@ -172,6 +172,40 @@ pub struct Out {
     pub edits: Vec<(Field, Rect, f32)>,
 }
 
+impl Out {
+    /// Take over what a part drawn inside the view declared, moved to where that part is.
+    pub fn absorb(&mut self, part: Out, dx: f32, dy: f32) {
+        let at = |r: Rect| r.offset(dx, dy);
+        self.spots.extend(part.spots.into_iter().map(|s| Spot { r: at(s.r), ..s }));
+        self.sprites.extend(part.sprites.into_iter().map(|s| Sprite { r: at(s.r), ..s }));
+        self.thumbs.extend(part.thumbs.into_iter().map(|(h, r)| (h, at(r))));
+        self.edits.extend(part.edits.into_iter().map(|(f, r, size)| (f, at(r), size)));
+        // There is room for one of each of these, and what the view itself declared stays.
+        self.body = self.body.or(part.body.map(|(r, total)| (at(r), total)));
+        self.ring = self.ring.or(part.ring.map(|(r, q)| (at(r), q)));
+        self.caret = self.caret.or(part.caret.map(at));
+        self.wave = self.wave.or(part.wave.map(|(r, c)| (at(r), c)));
+        self.marquee = self.marquee.take().or(part.marquee.map(|(r, t, s)| (at(r), t, s)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn what_a_part_declares_moves_with_it() {
+        let edit = (Field::Todo, rect(1.0, 2.0, 3.0, 4.0), 13.0);
+        let part = Out { body: Some((rect(0.0, 5.0, 10.0, 10.0), 40.0)), caret: Some(rect(2.0, 2.0, 1.0, 9.0)), edits: vec![edit], thumbs: vec![(7, rect(0.0, 0.0, 1.0, 1.0))], ..Default::default() };
+        let mut out = Out { ring: Some((rect(0.0, 0.0, 2.0, 2.0), 3.0)), ..Default::default() };
+        out.absorb(Out { ring: Some((rect(9.0, 9.0, 9.0, 9.0), 1.0)), ..part }, 100.0, 50.0);
+        assert_eq!(out.body, Some((rect(100.0, 55.0, 10.0, 10.0), 40.0)));
+        assert_eq!(out.caret, Some(rect(102.0, 52.0, 1.0, 9.0)));
+        assert_eq!(out.edits, [(Field::Todo, rect(101.0, 52.0, 3.0, 4.0), 13.0)]);
+        assert_eq!(out.thumbs, [(7, rect(100.0, 50.0, 1.0, 1.0))]);
+        assert_eq!(out.ring, Some((rect(0.0, 0.0, 2.0, 2.0), 3.0)), "its own stays");
+    }
+}
+
 pub struct Ui<'a, 'p> {
     pub p: &'a mut Painter<'p>,
     pub st: &'a State,

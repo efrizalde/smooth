@@ -108,8 +108,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let q = typed.unwrap_or("no");
             st.drafts.insert(Field::Search, TextBox::new(q));
             st.field = Some(Field::Search);
+            st.monitor = 1;
+            // What the program has at hand when a card or a list is typed.
+            if name.starts_with("launcher") {
+                st.card = views::launcher::card(q);
+                st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question), agent("Release notes", Phase::Working)]);
+                if st.card == Some(What::Clips) {
+                    copy(st);
+                    let words = q.split_once(' ').map_or("", |w| w.1);
+                    st.drafts.insert(Field::Clips, TextBox::new(words));
+                    st.clips = st.stash.find(words, st.sort);
+                    st.selected = st.newest();
+                }
+            }
             st.results = crate::search::results(st, q);
-            st.selected = typed.map_or(st.selected, |_| 0);
+            if st.card != Some(What::Clips) {
+                st.selected = typed.map_or(st.selected, |_| 0);
+            }
             if name.starts_with("search") {
                 What::Start
             } else {

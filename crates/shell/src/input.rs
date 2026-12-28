@@ -772,7 +772,14 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
-                (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
+                self.follow_card();
+                // Down a long list of words, the new first one must be in view.
+                self.reveal = true;
+                self.st.results = crate::search::results(&self.st, self.st.draft(f));
+                // The list of what was copied has chosen one by itself.
+                if self.st.card != Some(What::Clips) {
+                    self.st.selected = 0;
+                }
                 self.later(Tick::Files, 120);
                 // At once the first time, so that a quick Enter is less likely to find only the web.
                 if self.st.programs.is_empty() && smooth_core::search::end(self.st.draft(f)).is_some() {
@@ -800,7 +807,8 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        let searching = self.panel().is_some_and(What::searches) && !self.st.draft(Field::Search).trim().is_empty();
+        // A card has fields of its own, and Enter there is not for the results.
+        let searching = self.panel().is_some_and(What::searches) && !self.st.draft(Field::Search).trim().is_empty() && matches!(self.st.field, None | Some(Field::Search));
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
@@ -822,16 +830,25 @@ impl App {
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_DOWN if searching && self.focus.is_none() && self.st.card.is_some() => return self.step(1),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
-                let n = self.st.results.len().min(crate::views::start::ROWS);
+                let n = crate::views::start::shown(&self.st);
                 if n > 0 {
                     self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
+                    self.reveal = true;
                     self.dirty |= topic::SEARCH;
                 }
                 return;
             }
             VK_RETURN if self.focus.is_none() => {
-                if searching && shift {
+                // With a card and nothing to run, Enter is for the card.
+                if searching && self.st.card.is_some() && self.st.results.is_empty() {
+                    if self.st.card == Some(What::Part(Part::Music)) && self.st.track.is_some() {
+                        self.act(Act::Media(smooth_platform::media::Cmd::Toggle), self.keyboard());
+                    } else {
+                        self.step(1);
+                    }
+                } else if searching && shift {
                     self.result_menu();
                 } else if searching {
                     // A question about the result belongs next to it, not at the bar.

@@ -99,12 +99,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
-        "search" => {
-            st.drafts.insert(Field::Search, TextBox::new("no"));
+        "launcher" => {
             st.field = Some(Field::Search);
-            st.results = crate::search::results(st, "no");
-            What::Start
+            What::Launcher
         }
+        _ if ["search", "launcher-search"].contains(&name) || name.starts_with("search:") || name.starts_with("launcher:") => {
+            let typed = name.split_once(':').map(|n| n.1);
+            let q = typed.unwrap_or("no");
+            st.drafts.insert(Field::Search, TextBox::new(q));
+            st.field = Some(Field::Search);
+            st.results = crate::search::results(st, q);
+            st.selected = typed.map_or(st.selected, |_| 0);
+            if name.starts_with("search") {
+                What::Start
+            } else {
+                What::Launcher
+            }
+        }
+        "menu-end" => What::Menu(Menu::End(st.programs[0].clone())),
         "code" => What::Code,
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
@@ -533,6 +545,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let notes = &mut st.apps[6];
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
+    st.habits.used(&ids[3], st.now);
     st.taskbar_pins = ids[..5].to_vec();
     st.tasks = ids
         .iter()
@@ -620,6 +633,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .iter()
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
+    st.programs = vec![os::stats::Program { exe: r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(), ids: vec![(0, 0); 12] }];
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
         id,

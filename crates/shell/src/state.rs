@@ -1,11 +1,14 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::bookmarks::Bookmark;
 use smooth_core::color::{Color, Palette};
+use smooth_core::command::Shell;
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::habit::Habits;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -26,6 +29,8 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    /// Only the search, in the middle of the screen.
+    Launcher,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -47,6 +52,13 @@ pub enum What {
     Welcome(u8),
 }
 
+impl What {
+    /// Typing in it finds things.
+    pub fn searches(&self) -> bool {
+        matches!(self, What::Start | What::Launcher)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
@@ -63,6 +75,8 @@ pub enum Menu {
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
+    /// Asks first: what is not saved is lost.
+    End(os::stats::Program),
     File(String),
     Bar,
     Power,
@@ -159,6 +173,8 @@ pub enum Act {
     Windows(String),
     Launch(String),
     Admin(String),
+    /// A command typed into search, in this shell; `true` as administrator.
+    Run(Shell, String, bool),
     NewWindow(String),
     Pin(String),
     Unpin(String),
@@ -170,6 +186,8 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
+    /// Every process of a program found by `kill`, if they are still the same ones.
+    EndProgram(os::stats::Program),
     Window(isize),
     ShowDesktop,
     CloseWindow(isize),
@@ -185,6 +203,7 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    ForgetHabits,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -387,6 +406,8 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
+    /// What `kill` can end; only filled while that is typed.
+    pub programs: Vec<os::stats::Program>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -412,6 +433,10 @@ pub struct State {
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
+    /// What is opened from search, and how often.
+    pub habits: Habits,
+    /// Only filled while Start is open.
+    pub bookmarks: Vec<Bookmark>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -476,6 +501,7 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            programs: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -497,6 +523,8 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
+            habits: Default::default(),
+            bookmarks: vec![],
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),

@@ -5,13 +5,14 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::command::Shell;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, keys, media, net, notify, power, stats, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -66,6 +67,7 @@ impl App {
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
+            Act::Run(shell, command, admin) => self.command(shell, command, admin),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
@@ -122,6 +124,13 @@ impl App {
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");
+                }
+            }
+            Act::EndProgram(p) => {
+                // The keyboard goes back first. If it is this program that had it, Windows finds the next window by itself.
+                self.close(true);
+                if !self.run.hands_off && !stats::end(&p) {
+                    self.say(tr("Windows did not allow it"), &crate::search::program_name(&self.st, &p));
                 }
             }
             Act::Window(h) => {
@@ -252,10 +261,13 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
-            Act::Result(i) => {
-                if let Some(h) = self.st.results.get(i).cloned() {
-                    self.act(h.act, at);
-                }
+            Act::Result(i) => self.open_result(i, false, at),
+            Act::ForgetHabits => {
+                self.st.habits.clear();
+                // Names of files may also be in what is left of a damaged one.
+                let _ = std::fs::remove_file(crate::app::file("habits.bad"));
+                self.habits_changed();
+                self.dirty |= topic::VIEW;
             }
 
             Act::Session(s) => {
@@ -475,11 +487,30 @@ impl App {
             apps::launch(&id, admin);
         });
     }
+    fn command(&mut self, shell: Shell, command: String, admin: bool) {
+        // Automatic checks type all sorts of things, and none of it may run.
+        if self.run.hands_off {
+            return self.close(false);
+        }
+        self.expect();
+        self.close(false);
+        let link = self.link.clone();
+        util::thread("command", move || {
+            // An Enter that is still held down would repeat in the new window, and could answer a question there.
+            let since = Instant::now();
+            while keys::busy() && since.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            if let Err(e) = apps::run(shell, &command, admin) {
+                link.send(jobs::Msg::NotRun(e));
+            }
+        });
+    }
     fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
-        if self.panel() == Some(&What::Start) {
+        if self.panel().is_some_and(What::searches) {
             self.close(true);
         }
     }
@@ -517,6 +548,19 @@ impl App {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
+    }
+    fn habits_changed(&mut self) {
+        self.unsaved.habits = true;
+        self.after(Tick::Save, 500);
+    }
+    /// A result of the search was chosen, with the mouse or with Enter.
+    pub fn open_result(&mut self, i: usize, admin: bool, at: At) {
+        let Some(h) = self.st.results.get(i).cloned() else { return };
+        if crate::search::learn(&mut self.st, &h) {
+            self.habits_changed();
+        }
+        let admin = crate::search::as_admin(&h).filter(|_| admin);
+        self.act(admin.unwrap_or(h.act), at);
     }
     fn events_changed(&mut self) {
         self.unsaved.own = true;

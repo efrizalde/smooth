@@ -305,11 +305,19 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Find bookmarks"), tr("From Chrome, Edge, Brave and Firefox, read only while Start is open"), cfg.search.bookmarks, |c| c.search.bookmarks ^= true);
+            l.toggle(tr("Learn what I open"), tr("What you open often comes first. This stays on this PC"), cfg.search.learn, |c| c.search.learn ^= true);
+            if !st.habits.is_empty() {
+                l.button(tr("What was learned"), "", tr("Forget"), Act::ForgetHabits);
+            }
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+            l.note(tr("Add “ext:pdf”, “size:>10mb” or “dm:week” to a search to find only such files."));
+            l.note(tr("Start with “>” to run a command in a terminal."));
+            l.note(tr("Type “kill” and a name to end a program."));
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
@@ -345,6 +353,7 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Alt+Space", tr("Search in the middle of the screen. The menu of a window is then no longer on these keys"), cfg.general.alt_space, |c| c.general.alt_space ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),

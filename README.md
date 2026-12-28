@@ -46,8 +46,11 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 ![The clipboard list and a screenshot in the pill](docs/images/clipboard.jpg)
 
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
-of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
-its file is, or uninstalls it.
+of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. `ext:pdf`, `size:>10mb` or `dm:week`
+finds only such files, and `> ipconfig /all` runs that command in a terminal. A right click on an app pins it, runs it as
+administrator, shows where its file is, or uninstalls it. `kill` and a name ends a program that is
+running, after asking. What you open often comes first. Bookmarks from
+Chrome, Edge, Brave and Firefox can be found too, once you switch that on in the settings.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
@@ -81,6 +84,7 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
+| <kbd>Alt</kbd>+<kbd>Space</kbd> | search, in the middle of the screen; <kbd>Shift</kbd>+<kbd>Enter</kbd> opens the menu of a result. Off until you turn on *Settings → Shortcuts → Alt+Space* |
 | middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
@@ -167,7 +171,11 @@ pin one. The clipboard list, pictures included, is a folder on your computer and
 leaves out what password managers mark as private. AI plan limits come from files T3 Code, the Claude app and Codex keep on
 your computer and from the status line of Claude Code, which you can connect and disconnect in the settings; Smooth never
 signs in anywhere for them. The pictures of people in notifications come from the list of notifications Windows keeps, which
-is only read while the home panel, the pill or login codes need it.
+is only read while the home panel, the pill or login codes need it. Bookmarks are read from the disk only if you switch that on, only
+while Start is open, and go nowhere.
+
+Search counts what you open from it, never what you type, in a file on your computer. There is a switch for that under
+*Settings → Start and search*, and a button to forget it all.
 
 ## Limits from anywhere
 

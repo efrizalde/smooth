@@ -19,7 +19,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
-use smooth_core::{rect, Rect};
+use smooth_core::{command, rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
@@ -107,6 +107,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub habits: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -260,6 +261,7 @@ impl App {
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        st.habits = store::load(&file("habits.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -430,6 +432,10 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        // Start goes in several ways, and the answer may come after it. Bookmarks do not stay in any of them.
+        if !self.st.bookmarks.is_empty() && !(self.st.cfg.search.bookmarks && self.panel().is_some_and(What::searches)) {
+            (self.st.bookmarks, self.st.results) = (Vec::new(), Vec::new());
+        }
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -634,7 +640,12 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
+                if smooth_core::search::end(&q).is_some() {
+                    jobs::programs(&self.link);
+                } else {
+                    self.st.programs.clear();
+                }
+                if self.st.cfg.search.files && q.chars().count() >= 2 && command::typed(&q).is_none() {
                     jobs::files(&self.link, q);
                 }
             }
@@ -736,8 +747,8 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                // What is in the middle of the screen is a window of its own, and stays next to the others.
-                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                // What is in the middle of the screen is a window of its own, and stays next to the others. A search is over then.
+                if !on && !self.soft && here(&self.shown.panel) && self.panel().is_none_or(|w| w.searches() || !in_the_middle(w)) {
                     self.close(false);
                 } else if !on {
                     if here(&self.shown.menu) {
@@ -1048,6 +1059,7 @@ impl App {
             Msg::AppsChanged => {
                 self.apps_changed(1200);
             }
+            Msg::NotRun(e) => self.say(tr("That did not work"), &e),
             Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
@@ -1083,11 +1095,25 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
+            Msg::Bookmarks(v) => {
+                st.bookmarks = v;
+                self.refresh_search();
+                self.dirty |= topic::SEARCH;
+            }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
+                    let files: Vec<_> = v.iter().map(|f| crate::search::file_hit(st, f)).collect();
+                    st.results.extend(files);
                     crate::search::sort(&mut st.results);
+                    self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::Programs(v) => {
+                // Start may be closed by now, or something else be typed.
+                if self.panel().is_some_and(What::searches) && smooth_core::search::end(self.st.draft(Field::Search)).is_some() {
+                    self.st.programs = v;
+                    self.refresh_search();
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -1319,7 +1345,8 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        keys::ALT_SPACE.store(on && g.alt_space, Relaxed);
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.alt_space) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1367,7 +1394,7 @@ impl App {
         self.later(Tick::Apps, ms);
     }
     fn refresh_search(&mut self) {
-        if self.panel() != Some(&What::Start) {
+        if !self.panel().is_some_and(What::searches) {
             return;
         }
         let q = self.st.draft(Field::Search).to_string();
@@ -1644,7 +1671,7 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
-        if self.game && matches!(what, What::Start | What::Switcher) {
+        if self.game && (what.searches() || what == What::Switcher) {
             if let Some(screen) = self.screen(monitor) {
                 screen.vanish(false);
             }
@@ -1692,16 +1719,20 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
+        self.st.programs.clear();
         let watch = matches!(w, What::Quick(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
-            What::Start => {
+            What::Start | What::Launcher => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
+                }
+                if self.st.cfg.search.bookmarks {
+                    jobs::bookmarks(&self.link);
                 }
             }
             What::Clips => self.open_clips(),
@@ -1757,6 +1788,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        self.st.programs.clear();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
@@ -2134,7 +2166,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.alt_space, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2203,6 +2235,9 @@ impl App {
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
+        }
+        if u.habits {
+            ok &= store::save(&file("habits.json"), &st.habits).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

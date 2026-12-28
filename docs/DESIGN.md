@@ -145,7 +145,8 @@ goes back to where it was before Start.
   something has happened, so those folders are listed again. Folders are opened by their id, so it does not matter what they are called by now.
 - Nobody waits for changes. The journal is read when a search opens, a moment after something was typed, and every ten minutes, because it is
   short and forgets. When it has forgotten too much, the disk is read once more, and the old list serves until then.
-- The list is a file that is mapped and not loaded, so it takes no private memory: about 30 bytes for each file. What has changed is kept in
+- The list is a file that is mapped and not loaded, so it takes no private memory: about 30 bytes for each file. Five seconds after a panel has closed, what a
+  search brought in is let go (`index::rest`). What has changed is kept in
   memory and next to the file, and goes into a new one when it has grown to a quarter of it, or 12 MB of names.
 - All names are one text with a line for each, so finding a word is one pass over it, on up to eight threads. The best 400 are then looked up on
   the disk, until there are enough that are really there. That also gives their names as they are written.
@@ -155,9 +156,11 @@ A disk without a journal is left out. When there is no list, the index of Window
 
 ## A search with cards
 
-`core/slash.rs` has the words that can follow a slash. A word either shows something or does something. What it shows is the panel that exists
-anyway, painted into a part of the search (`Painter::inner`), with what it declares moved there (`Out::absorb`). `App::viewing` says what is
-being looked at, the card or else the panel, and everything that costs something asks that, so a card is as live as its panel and no longer.
+`core/slash.rs` has the words that can follow a slash. A word either shows something or does something. What it shows is in `views/cards.rs`:
+the same as the panels of the bar and made of the same parts, but with a layout of its own that uses the whole width of the box, and without
+what the box says already. A card is one page that scrolls when the screen is too low for it, so `cards::height` has to know how long it gets;
+a test paints all of them, with nothing, with something and with much to show, and compares. `App::viewing` says what is being looked at, the
+card or else the panel, and everything that costs something asks that, so a card is as live as its panel and no longer.
 
 ## What was copied
 
@@ -309,7 +312,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth --try` starts beside the taskbar and takes no keys.
 - `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `search:kill chrome`, `launcher`, `launcher:kill chrome`, `launcher:/music`, `settings-results`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+  `month`, `notes`, `start`, `search`, `search:kill chrome`, `launcher`, `launcher:kill chrome`, `launcher:/music`, `launcher-bare:/music` (nothing set up), `launcher-busy:/timer`, `settings-results`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

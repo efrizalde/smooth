@@ -162,6 +162,7 @@ Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, Dece
 | Private memory, three screens | 37 MB |
 | Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
 | The guard process | under 1 MB |
+| The list of all files | about 30 bytes for each on the disk, so 30 MB for a million. In memory 1–2 MB, and more only while it is made or searched |
 
 The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
 time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.

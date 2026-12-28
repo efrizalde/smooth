@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod cards;
 pub mod clips;
 pub mod home;
 pub mod launcher;
@@ -199,7 +200,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
-        What::Part(p) => home::part_size(st, *p),
+        // Only ever a card in the search.
+        What::Part(_) => (0.0, 0.0),
     }
 }
 
@@ -248,7 +250,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
-        What::Part(p) => home::part(ui, *p),
+        What::Part(_) => {}
     }
 }
 
@@ -258,7 +260,6 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Home => home::body(ui),
         What::Start => start::body(ui),
         What::Launcher => launcher::body(ui),
-        What::Part(p) => home::part_body(ui, *p),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),

@@ -300,6 +300,10 @@ impl Index {
     pub fn files(&self) -> usize {
         self.base.files
     }
+    /// The file, as it is mapped.
+    pub fn mapped(&self) -> &[u8] {
+        self.base.bytes()
+    }
     pub fn find(&self, id: u64) -> Option<u32> {
         self.new.get(&id).copied().or_else(|| self.base.find(id).filter(|f| self.is.get(*f as usize).is_some_and(|i| *i != Is::Gone)))
     }

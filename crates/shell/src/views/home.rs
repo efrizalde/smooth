@@ -133,36 +133,6 @@ fn list(ui: &mut Ui, mut list: Rect, on: Tab) {
     }
 }
 
-/// How large a part is on its own, in the search.
-pub fn part_size(st: &State, part: Part) -> (f32, f32) {
-    let h = match part {
-        Part::Music if st.track.is_some() => 116.0,
-        Part::Music => 90.0,
-        Part::Timer => 52.0,
-        Part::Calendar => 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0,
-        Part::Todo | Part::Notes => 300.0,
-    };
-    (W, h + 2.0 * PAD)
-}
-pub fn part(ui: &mut Ui, part: Part) {
-    let a = ui.p.area().inset(PAD, PAD);
-    match part {
-        Part::Music if ui.st.track.is_some() => media(ui, a),
-        Part::Music => ui.empty(a, g::PLAY, tr("Nothing is playing"), ""),
-        Part::Timer => timer(ui, a),
-        Part::Calendar => calendar(ui, a),
-        Part::Todo => list(ui, a, Tab::Todo),
-        Part::Notes => list(ui, a, Tab::Notes),
-    }
-}
-pub fn part_body(ui: &mut Ui, part: Part) {
-    match part {
-        Part::Todo => list_body(ui, Tab::Todo),
-        Part::Notes => list_body(ui, Tab::Notes),
-        _ => {}
-    }
-}
-
 fn player_target(st: &State, source: &str) -> Option<Act> {
     if source.is_empty() {
         return None;
@@ -176,14 +146,17 @@ fn player_target(st: &State, source: &str) -> Option<Act> {
     Some(Act::Launch(st.apps[idx].id.clone()))
 }
 
-fn media(ui: &mut Ui, r: Rect) {
+/// The player. With room for it the cover and the title are larger.
+pub(super) fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
     let open = player_target(st, &t.app);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    let large = r.h > 130.0;
+    let (size, line) = if large { (20.0, 28.0) } else { (14.5, 20.0) };
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let cover = a.cut_left(a.h);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
@@ -195,17 +168,20 @@ fn media(ui: &mut Ui, r: Rect) {
         let s = ui.spot(cover, tr("Open"), 13.0, act.clone());
         s.detail = t.title.clone();
     }
-    a.cut_left(14.0);
-    let mut top = a.cut_top(40.0);
+    a.cut_left(if large { 20.0 } else { 14.0 });
+    if large {
+        a.cut_top(6.0);
+    }
+    let mut top = a.cut_top(line + 20.0);
     if t.sources > 1 {
         let b = top.cut_right(30.0);
         ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
     }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
-    ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
-    ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
+    ui.text(&t.title, rect(top.x, top.y, top.w, line + 1.0), size, 600, c.text);
+    ui.text(artist, rect(top.x, top.y + line, top.w, 18.0), 12.5, 400, c.dim);
     if let Some(act) = open {
-        let tw = ui.p.measure(&t.title, 14.5, 600).max(ui.p.measure(artist, 12.5, 400));
+        let tw = ui.p.measure(&t.title, size, 600).max(ui.p.measure(artist, 12.5, 400));
         let hit = rect(top.x - 4.0, top.y, (tw + 8.0).min(top.w + 4.0), top.h);
         let s = ui.spot(hit, tr("Open"), 8.0, act);
         s.detail = t.title.clone();
@@ -213,7 +189,7 @@ fn media(ui: &mut Ui, r: Rect) {
     let mut keys = a.cut_bottom(32.0);
     let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let line = rect(a.x, if large { keys.y - 19.0 } else { a.y + 3.0 }, a.w, 14.0);
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
         ui.p.fill(bar, 2.0, c.track);
@@ -296,7 +272,7 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Notes => st.notes.len(),
     }
 }
-fn row_height(t: Tab) -> f32 {
+pub(super) fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
@@ -315,12 +291,15 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     if let Some(t) = tab(ui.st) {
-        list_body(ui, t);
+        let rest = list_body(ui, ui.p.area(), t);
+        if t == Tab::Notes {
+            ui.button(rest.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+        }
     }
 }
-fn list_body(ui: &mut Ui, t: Tab) {
+/// Returns what is left below the rows.
+pub(super) fn list_body(ui: &mut Ui, mut a: Rect, t: Tab) -> Rect {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area();
     let h = row_height(t);
     match t {
         Tab::Stash => {
@@ -348,7 +327,7 @@ fn list_body(ui: &mut Ui, t: Tab) {
                     ui.text(&sub, rect(r.x, r.y + 24.0, r.w, 16.0), 11.5, 400, c.dim);
                 }
             }
-            let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
+            let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return a };
             ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
             ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
@@ -385,9 +364,9 @@ fn list_body(ui: &mut Ui, t: Tab) {
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
     }
+    a
 }
 
 fn calendar(ui: &mut Ui, mut a: Rect) {
@@ -416,29 +395,42 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     for week in 0..weeks(st) {
         for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
-            let on = d == st.day;
-            let q = r.center(36.0, 36.0);
-            if on {
-                ui.p.fill(q, 12.0, c.accent);
-            } else if d == today {
-                ui.p.stroke(q, 12.0, 1.5, c.accent);
-            }
-            let col = if on {
-                c.on_accent
-            } else if st.month && d.m != st.day.m {
-                c.faint
-            } else {
-                c.text
-            };
-            ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
-            }
-            ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
+            day(ui, r, d, st.month);
         }
     }
     a.cut_top(8.0);
+    agenda(ui, &mut a);
+    a.cut_top(8.0);
+    let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
+    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+/// One day of a calendar. `whole`: among those of its month.
+pub(super) fn day(ui: &mut Ui, r: Rect, d: smooth_core::date::Date, whole: bool) {
+    let (st, c) = (ui.st, ui.c);
+    let on = d == st.day;
+    let q = r.center(36.0, 36.0);
+    if on {
+        ui.p.fill(q, 12.0, c.accent);
+    } else if d == st.today() {
+        ui.p.stroke(q, 12.0, 1.5, c.accent);
+    }
+    let col = if on {
+        c.on_accent
+    } else if whole && d.m != st.day.m {
+        c.faint
+    } else {
+        c.text
+    };
+    ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
+    for k in 0..st.agenda(d).len().min(3) {
+        let n = st.agenda(d).len().min(3) as f32;
+        ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+    }
+    ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
+}
+/// What the chosen day has in store.
+pub(super) fn agenda(ui: &mut Ui, a: &mut Rect) {
+    let (st, c, today) = (ui.st, ui.c, ui.st.today());
     let list = st.agenda(st.day);
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
@@ -464,7 +456,4 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
         }
     }
-    a.cut_top(8.0);
-    let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
 }

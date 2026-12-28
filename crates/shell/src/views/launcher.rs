@@ -1,21 +1,21 @@
 //! Only the search, floating in the middle of the screen: a field, and below it as soon as something is typed the
-//! results, or the card of a word after a slash. A card is a view that exists elsewhere, painted into a part of this one.
+//! results, or the card of a word after a slash (`cards.rs`).
 use super::start::{hints, list, rows, ROW, ROWS};
-use super::{clips, home, quick, widgets};
+use super::{cards, clips};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::Island;
 use smooth_core::i18n::tr;
 use smooth_core::slash::{typed, Typed, Word};
-use smooth_core::{rect, Rect};
 
-const W: f32 = 680.0;
+pub const W: f32 = 680.0;
 const FIELD: f32 = 64.0;
-const PAD: f32 = 12.0;
+pub const PAD: f32 = 12.0;
 /// Below the results: a gap, the keys, and the edge.
 const FOOT: f32 = 10.0 + 20.0 + 16.0;
-/// A card that only has something to say instead of its view.
-const NOTE: f32 = 170.0;
+/// What a card may take before it scrolls, and the list of what was copied, which always does.
+const CARD: f32 = 470.0;
+const CLIPS: f32 = 462.0;
 /// With as many results as there is room for.
 pub const FULL: f32 = FIELD + ROWS as f32 * ROW + FOOT;
 
@@ -65,33 +65,15 @@ pub fn viewing<'a>(st: &'a State, panel: Option<&'a What>) -> Option<&'a What> {
     }
 }
 
-/// Why there is no weather to show.
-fn no_weather(st: &State) -> Option<&'static str> {
-    match (&st.cfg.weather.town, &st.weather) {
-        (None, _) => Some(tr("Choose a town for the weather in the settings")),
-        (_, None) => Some(tr("Nothing to show yet")),
-        _ => None,
-    }
-}
-/// As large as its panel. The box is wider than most of them, and they stand in its middle.
-fn card_size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
-    match w {
-        What::Weather if no_weather(st).is_some() => (400.0, NOTE),
-        What::Weather | What::Widget(_) => widgets::size(st, ctx, w),
-        What::Quick(q) => quick::size(st, ctx, *q),
-        What::Clips => clips::size(ctx),
-        What::Part(p) => home::part_size(st, *p),
-        _ => (0.0, 0.0),
-    }
-}
-
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let w = W.min(ctx.w - 24.0);
     if st.draft(Field::Search).trim().is_empty() {
         return (w, FIELD);
     }
     if let Some(card) = &st.card {
-        return (w, FIELD + st.results.len().min(ROWS) as f32 * ROW + card_size(st, ctx, card).1);
+        let rows = st.results.len().min(ROWS) as f32 * ROW;
+        let rows = if rows > 0.0 { rows + 6.0 } else { 0.0 };
+        return (w, FIELD + rows + if *card == What::Clips { CLIPS } else { cards::height(st, ctx, card).min(CARD) + FOOT });
     }
     // Two rows are enough to say that there is nothing.
     (w, FIELD + st.results.len().clamp(2, ROWS) as f32 * ROW + FOOT)
@@ -114,12 +96,26 @@ pub fn draw(ui: &mut Ui) {
     }
     if let Some(card) = &st.card {
         let n = st.results.len().min(ROWS);
+        let mut a = a.inset(PAD, 0.0);
+        a.cut_bottom(16.0);
         if n > 0 {
-            list(ui, a.cut_top(n as f32 * ROW).inset(PAD, 0.0));
+            list(ui, a.cut_top(n as f32 * ROW));
+            a.cut_top(6.0);
         }
-        let (w, h) = card_size(st, ui.ctx, card);
-        let (w, h) = (w.min(a.w), h.min(a.h));
-        return inside(ui, card, rect(a.x + ((a.w - w) / 2.0).round(), a.y, w, h));
+        if *card == What::Clips {
+            return clips::inside(ui, a, false);
+        }
+        let foot = a.cut_bottom(20.0).inset(6.0, 0.0);
+        a.cut_bottom(10.0);
+        let enter = match card {
+            _ if n > 0 => Some(tr("Open")),
+            What::Part(Part::Music) if st.track.is_some() => Some(tr("Play or pause")),
+            _ => None,
+        };
+        let keys: Vec<_> = enter.map(|e| ("Enter", e)).into_iter().chain([("Tab", tr("Choose")), ("Esc", tr("Close"))]).collect();
+        hints(ui, foot, &keys);
+        ui.out.body = Some((a, cards::height(st, ui.ctx, card)));
+        return;
     }
     let mut a = a.inset(PAD, 0.0);
     a.cut_bottom(16.0);
@@ -133,30 +129,11 @@ pub fn draw(ui: &mut Ui) {
     list(ui, a);
 }
 
-/// Paint a view into a part of this one, and take over what it declares.
-fn inside(ui: &mut Ui, card: &What, r: Rect) {
-    let (st, ctx) = (ui.st, ui.ctx);
-    let mut out = Out::default();
-    ui.p.inner(r, |p| {
-        let mut part = Ui::new(p, st, ctx);
-        match no_weather(st).filter(|_| *card == What::Weather) {
-            Some(why) => {
-                let mut a = part.p.area().inset(18.0, 18.0);
-                let foot = a.cut_bottom(36.0);
-                part.empty(a, g::SUN, why, "");
-                part.button(foot, None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
-            }
-            None => super::draw(&mut part, card),
-        }
-        out = part.out;
-    });
-    ui.out.absorb(out, r.x, r.y);
-}
-
 /// Only one of the two ever scrolls: the list of words, or the card, which has a row above it at most.
 pub fn body(ui: &mut Ui) {
     match &ui.st.card {
-        Some(card) => super::body(ui, card),
+        Some(What::Clips) => clips::body(ui),
+        Some(card) => cards::draw(ui, card),
         None => rows(ui, ui.p.area()),
     }
 }

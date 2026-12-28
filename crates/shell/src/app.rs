@@ -734,6 +734,7 @@ impl App {
                     self.thin_out();
                     self.gfx.trim();
                     util::give_back();
+                    smooth_platform::index::rest();
                 }
             }
             Tick::TrayClick => {
@@ -839,6 +840,9 @@ impl App {
             Ev::Ending => {
                 self.screen_time();
                 self.save();
+                if self.whole_disks() {
+                    smooth_platform::index::save();
+                }
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
@@ -1987,7 +1991,7 @@ impl App {
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
     fn tray_in_panel(&self) -> bool {
-        self.viewing() == Some(&What::Quick(Quick::Main))
+        matches!(self.viewing(), Some(What::Quick(Quick::Main))) || self.viewing() == Some(&What::Quick(Quick::Tray)) && self.panel() == Some(&What::Launcher)
     }
     /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
     /// below it.

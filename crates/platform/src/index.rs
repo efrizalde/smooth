@@ -82,6 +82,14 @@ pub fn save() {
     let letters: Vec<char> = DISKS.read().unwrap_or_else(PoisonError::into_inner).iter().map(|d| d.letter).collect();
     letters.into_iter().filter_map(Volume::open).for_each(|v| keep(&v, true));
 }
+/// Nobody is searching any more: let go of what was brought in for it. It stays at hand for as long as nobody else needs the memory.
+pub fn rest() {
+    for d in DISKS.read().unwrap_or_else(PoisonError::into_inner).iter() {
+        let b = d.index.mapped();
+        // For pages that were never locked, unlocking them takes them away, and says that this was an error.
+        let _ = unsafe { VirtualUnlock(b.as_ptr() as *const _, b.len()) };
+    }
+}
 /// Nobody wants it any more: the lists go, also from the disk.
 pub fn off() {
     WANTED.store(false, Relaxed);

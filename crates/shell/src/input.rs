@@ -780,7 +780,10 @@ impl App {
                 if self.st.card != Some(What::Clips) {
                     self.st.selected = 0;
                 }
-                self.later(Tick::Files, 120);
+                // Our own list answers at once; the index of Windows should not be asked with every key.
+                self.later(Tick::Files, if self.st.indexed.0 > 0 && !self.st.indexed.1 { 20 } else { 120 });
+                // Something may have been saved since the search was opened.
+                self.later(Tick::Index, 300);
                 // At once the first time, so that a quick Enter is less likely to find only the web.
                 if self.st.programs.is_empty() && smooth_core::search::end(self.st.draft(f)).is_some() {
                     crate::jobs::programs(&self.link);

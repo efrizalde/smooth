@@ -116,6 +116,22 @@ fn main() {
                 }));
                 wait(2500);
             }
+            // With `SMOOTH_HOME` somewhere else, so that it does not get into the way of a Smooth that is running.
+            "index" => {
+                println!("changed: {} in {:?}, {:?}", index::update(), t.elapsed(), index::state());
+                for round in ["first", "again"] {
+                    for q in ["smooth", "invoice", "launcher.rs", "cargo.toml", "pdf", "slash", "ext:rs", "size:>1gb", "dm:today", "e"] {
+                        let t = Instant::now();
+                        let hits = index::search(q, 40, &|| true).unwrap_or_default();
+                        println!("{round} {q}: {} in {:?}", hits.len(), t.elapsed());
+                    }
+                }
+                let t = Instant::now();
+                println!("changed: {} in {:?}", index::update(), t.elapsed());
+                let t = Instant::now();
+                index::save();
+                println!("saved in {:?}", t.elapsed());
+            }
             "files" => {
                 // What follows is searched for, and what is found is compared with what the disk says. No names are shown.
                 let asked: Vec<String> = std::env::args().skip_while(|a| a != "files").skip(1).collect();

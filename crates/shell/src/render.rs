@@ -122,6 +122,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
             }
             st.results = crate::search::results(st, q);
+            // Nothing on this computer is shown.
+            if q.contains("report") {
+                let names = [
+                    "Report.docx",
+                    "Report 2026.pdf",
+                    "Report draft.docx",
+                    "Annual report.pdf",
+                    "Expense report.xlsx",
+                    "Lab report 14.pdf",
+                    "Weekly report.md",
+                    "Bug report template.md",
+                    "Report cover.png",
+                ];
+                let files = names.map(|n| os::files::Hit { name: n.into(), path: format!(r"C:\Users\ada\Documents\{n}"), folder: false });
+                st.results.extend(files.iter().map(|f| crate::search::file_hit(st, f)).collect::<Vec<_>>());
+                crate::search::sort(&mut st.results);
+            }
             if st.card != Some(What::Clips) {
                 st.selected = typed.map_or(st.selected, |_| 0);
             }
@@ -664,6 +681,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
+    st.indexed = (1_284_930, false);
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),

@@ -65,6 +65,10 @@ pub enum Tick {
     Switcher,
     Apps,
     Files,
+    /// See what has changed on the disks, before their journals run over.
+    Index,
+    /// How far the list of files has come, for whoever is looking.
+    Indexing,
     Towns,
     Rescan,
     Weather,
@@ -354,6 +358,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
+        a.after(Tick::Index, 5000);
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
@@ -647,7 +652,20 @@ impl App {
                     self.st.programs.clear();
                 }
                 if self.st.cfg.search.files && q.chars().count() >= 2 && command::typed(&q).is_none() && slash::typed(&q).is_none() {
-                    jobs::files(&self.link, q);
+                    jobs::files(&self.link, q, self.st.cfg.search.whole_disks);
+                }
+            }
+            Tick::Index => {
+                if self.whole_disks() {
+                    jobs::index(&self.link);
+                    self.later(Tick::Index, 10 * 60_000);
+                }
+            }
+            Tick::Indexing => {
+                self.st.indexed = smooth_platform::index::state();
+                self.dirty |= topic::VIEW;
+                if self.st.indexed.1 && matches!(self.panel(), Some(What::Settings(_))) {
+                    self.after(Tick::Indexing, 1000);
                 }
             }
             Tick::Towns => {
@@ -1108,6 +1126,14 @@ impl App {
                     st.results.extend(files);
                     crate::search::sort(&mut st.results);
                     self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::Indexed(new) => {
+                st.indexed = smooth_platform::index::state();
+                self.dirty |= topic::VIEW;
+                // What was typed before that may have missed the newest files.
+                if new && self.panel().is_some_and(What::searches) && !self.st.draft(Field::Search).trim().is_empty() {
+                    self.later(Tick::Files, 0);
                 }
             }
             Msg::Programs(v) => {
@@ -1638,6 +1664,9 @@ impl App {
     pub fn viewing(&self) -> Option<&What> {
         launcher::viewing(&self.st, self.panel())
     }
+    fn whole_disks(&self) -> bool {
+        self.st.cfg.search.files && self.st.cfg.search.whole_disks
+    }
     fn music_in_view(&self) -> bool {
         matches!(self.viewing(), Some(What::Home | What::Part(Part::Music)))
     }
@@ -1781,6 +1810,7 @@ impl App {
                 if self.st.cfg.search.bookmarks {
                     jobs::bookmarks(&self.link);
                 }
+                self.later(Tick::Index, 0);
             }
             What::Clips => self.open_clips(),
             What::Home | What::Part(Part::Calendar) => {
@@ -1813,6 +1843,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.later(Tick::Indexing, 0);
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -2224,6 +2255,16 @@ impl App {
             self.take_over();
             self.look_around();
         }
+        let whole = |c: &Config| c.search.files && c.search.whole_disks;
+        if whole(&was) != whole(&now) {
+            if whole(&now) {
+                self.later(Tick::Index, 0);
+                self.later(Tick::Indexing, 300);
+            } else {
+                self.cancel(Tick::Index);
+                jobs::forget_index();
+            }
+        }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -2304,6 +2345,9 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        if self.whole_disks() {
+            smooth_platform::index::save();
+        }
         audio::stop_listening();
         keys::stop();
         tray::stop();

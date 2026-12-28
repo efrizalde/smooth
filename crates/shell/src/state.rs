@@ -470,6 +470,8 @@ pub struct State {
     pub habits: Habits,
     /// Only filled while Start is open.
     pub bookmarks: Vec<Bookmark>,
+    /// How many files are in the list of all of them, and whether it is still being made.
+    pub indexed: (usize, bool),
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -560,6 +562,7 @@ impl State {
             recent: vec![],
             habits: Default::default(),
             bookmarks: vec![],
+            indexed: (0, false),
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),

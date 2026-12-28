@@ -152,13 +152,9 @@ pub fn hints(ui: &mut Ui, mut foot: Rect, keys: &[(&str, &str)]) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
 }
-/// The words after a slash are a list to go through to its end; of anything else the best few are enough.
-fn all_words(st: &State) -> bool {
-    smooth_core::slash::typed(st.draft(Field::Search)).is_some()
-}
-/// How many results can be chosen.
+/// How many results can be chosen. Whoever has gone through so many of them does better to type another word.
 pub fn shown(st: &State) -> usize {
-    st.results.len().min(if all_words(st) { usize::MAX } else { ROWS })
+    st.results.len().min(60)
 }
 /// The results, one below the other, or a word that there are none.
 pub fn list(ui: &mut Ui, a: Rect) {

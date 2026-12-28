@@ -527,7 +527,9 @@ fn words(st: &State, query: &str, typed: Typed) -> Vec<Hit> {
         .collect()
 }
 pub fn sort(v: &mut [Hit]) {
-    v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
+    // Files come with an order of their own.
+    let len = |h: &Hit| if matches!(h.icon, IconRef::File(_)) { usize::MAX } else { h.title.len() };
+    v.sort_by_key(|h| (std::cmp::Reverse(h.score), len(h)));
 }
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier, with the score they came with.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
@@ -960,6 +962,16 @@ mod tests {
                 println!("{} bookmarks, {q}: {:?}, at best {:?}", st.bookmarks.len(), took[20], took[0]);
             }
         }
+    }
+    #[test]
+    fn files_stay_in_the_order_they_came_in() {
+        let mut st = state();
+        add(&mut st, &["Report Viewer"]);
+        let mut v: Vec<Hit> = ["report.pdf", "an old report.pdf", "r.pdf"].map(|n| file_hit(&st, &file(n))).into();
+        v.extend(results(&st, "report"));
+        sort(&mut v);
+        let names: Vec<_> = v.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(names, ["Report Viewer", "report.pdf", "an old report.pdf", "r.pdf", "report"]);
     }
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {

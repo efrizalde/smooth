@@ -92,6 +92,13 @@ pub fn body(ui: &mut Ui, p: Page) {
     rows(&mut List { ui, a, dry: false }, p);
 }
 
+/// A long number in groups of three, with a space that is right in every language.
+fn grouped(n: usize) -> String {
+    let s = n.to_string();
+    let groups: Vec<&str> = s.as_bytes().rchunks(3).rev().filter_map(|g| std::str::from_utf8(g).ok()).collect();
+    groups.join("\u{202f}")
+}
+
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
@@ -380,7 +387,15 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Results => {
             l.section(tr("Search"));
-            l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Find files"), if cfg.search.whole_disks { "" } else { tr("Uses the index Windows already keeps") }, cfg.search.files, |c| c.search.files ^= true);
+            if cfg.search.files {
+                let sub = match st.indexed {
+                    (n, true) => tr("Reading the disks: {} so far").replace("{}", &grouped(n)),
+                    (n, false) if n > 0 && cfg.search.whole_disks => tr("{} files and folders, listed on this PC only").replace("{}", &grouped(n)),
+                    _ => tr("Keeps a list of all names, so that nothing is missed").into(),
+                };
+                l.toggle(tr("On whole disks"), &sub, cfg.search.whole_disks, |c| c.search.whole_disks ^= true);
+            }
             l.toggle(tr("Find bookmarks"), tr("From Chrome, Edge, Brave and Firefox, read only while Start is open"), cfg.search.bookmarks, |c| c.search.bookmarks ^= true);
             l.pick(
                 tr("Search the web with"),

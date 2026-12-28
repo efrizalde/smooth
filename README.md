@@ -52,6 +52,20 @@ administrator, shows where its file is, or uninstalls it. `kill` and a name ends
 running, after asking. What you open often comes first. Bookmarks from
 Chrome, Edge, Brave and Firefox can be found too, once you switch that on in the settings.
 
+Files are found on whole disks, also in folders Windows does not index, and as fast as you type. Part of a path works as well:
+`smooth\main.rs`. Smooth reads the disks once in the background and after that only what has changed. Switch it off under *Settings →
+Start and search → Results* to use the index of Windows instead.
+
+**Everything from one box.** <kbd>Alt</kbd>+<kbd>Space</kbd> opens the search in the middle of the screen, once you turn it on under
+*Settings → Start and search*. Type `/` there to see all that Smooth can do, or go straight to it:
+
+| | |
+|---|---|
+| Music and sound | `/music` `/m`, `/play` `/pp`, `/next` `/nx`, `/prev` `/pv`, `/vol 40` `/v +10`, `/mute` `/mu` |
+| Your day | `/weather` `/w`, `/calendar` `/cal`, `/add dentist 3pm tomorrow`, `/todo buy milk` `/t`, `/timer 10` `/tm`, `/stop`, `/focus` `/f`, `/notifications` `/n`, `/dnd`, `/clear`, `/code` |
+| Work | `/clipboard words` `/c`, `/limits` `/l`, `/agents` `/a`, `/github` `/g`, `/screentime` `/st`, `/settings` `/s` |
+| This computer | `/quick` `/q`, `/wifi off` `/wf`, `/bluetooth off` `/bt`, `/bright 60` `/br`, `/dark`, `/light`, `/power` `/p`, `/eco`, `/balanced`, `/fast`, `/cpu`, `/memory` `/ram`, `/disks` `/d`, `/network` `/net`, `/tray`, `/wallpaper` `/wp` |
+
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
@@ -84,7 +98,7 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| <kbd>Alt</kbd>+<kbd>Space</kbd> | search, in the middle of the screen; <kbd>Shift</kbd>+<kbd>Enter</kbd> opens the menu of a result. Off until you turn on *Settings → Shortcuts → Alt+Space* |
+| <kbd>Alt</kbd>+<kbd>Space</kbd> | search, in the middle of the screen; <kbd>Shift</kbd>+<kbd>Enter</kbd> opens the menu of a result. `/` lists everything it can do. Off until you turn on *Settings → Start and search → Alt+Space* |
 | middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
@@ -174,6 +188,9 @@ signs in anywhere for them. The pictures of people in notifications come from th
 is only read while the home panel, the pill or login codes need it. Bookmarks are read from the disk only if you switch that on, only
 while Start is open, and go nowhere.
 
+The names of the files on your disks, with their sizes and dates, are kept in a file on your computer, so that the search finds them at
+once. Nothing is read inside the files. The list goes when you switch *On whole disks* off under *Settings → Start and search → Results*.
+
 Search counts what you open from it, never what you type, in a file on your computer. There is a switch for that under
 *Settings → Start and search*, and a button to forget it all.
 
@@ -194,6 +211,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 
 ## Known limits
 
+- Search on whole disks needs NTFS. It leaves out the Recycle Bin, `Windows\WinSxS`, the insides of Git, and folders only an administrator can open.
 - Virtual desktops and Win+Tab stay with Windows.
 - Night light and casting have no public interface, so those tiles open the page Windows has for them.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and

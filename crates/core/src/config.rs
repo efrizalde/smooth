@@ -253,6 +253,8 @@ pub struct WeatherCfg {
 pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
+    /// Look for them in a list of our own, which has every folder of every disk, and not only what Windows indexes.
+    pub whole_disks: bool,
     /// What browsers keep; nobody reads it unless this is on.
     pub bookmarks: bool,
     pub recent: bool,
@@ -378,7 +380,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, bookmarks: false, recent: true, learn: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, whole_disks: true, bookmarks: false, recent: true, learn: true, all_apps: true }
     }
 }
 impl Default for Alerts {

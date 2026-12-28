@@ -94,6 +94,10 @@ pub enum Page {
     Bar,
     Home,
     Search,
+    /// The other parts of `Search`, which are not in the list at the side.
+    Results,
+    Commands,
+    Start,
     Alerts,
     Keys,
     Ai,
@@ -103,6 +107,15 @@ pub enum Page {
 }
 impl Page {
     pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const SEARCH: [Page; 4] = [Page::Search, Page::Results, Page::Commands, Page::Start];
+    /// The one in the list at the side that it belongs to.
+    pub fn listed(self) -> Page {
+        if Page::SEARCH.contains(&self) {
+            Page::Search
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

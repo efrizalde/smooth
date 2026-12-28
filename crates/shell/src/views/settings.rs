@@ -74,7 +74,8 @@ pub fn draw(ui: &mut Ui, p: Page) {
             Page::Start => tr("Start"),
             _ => tr("Search"),
         };
-        ui.segments(a.cut_top(36.0), &Page::SEARCH.map(|x| (part(x).to_string(), x == p, Act::Open(What::Settings(x)))));
+        // The corners of the cards below, and of the gap of 3 inside them.
+        ui.segments_in(a.cut_top(38.0), &Page::SEARCH.map(|x| (part(x).to_string(), x == p, Act::Open(What::Settings(x)))), ROW_RADIUS, ROW_RADIUS - 3.0);
         a.cut_top(8.0);
     }
     // Measure the page by laying it out without painting.

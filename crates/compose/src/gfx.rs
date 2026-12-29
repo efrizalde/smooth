@@ -1,11 +1,12 @@
 //! Devices shared by the whole process, and surfaces to paint on.
 use crate::painter::{Painter, Shared};
+use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -172,6 +173,36 @@ impl Layer {
             interop.EndDraw()?;
             self.painted.set(self.gfx.generation());
             Ok(())
+        }
+    }
+    /// Paint only `part` anew and leave the rest as it is. What `draw` puts elsewhere is not even looked at, so this costs
+    /// as much as the part is large. The size has to be the one from before, or all of it is painted.
+    pub fn paint_part(&self, w: f32, h: f32, scale: f32, part: Rect, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
+        let slot = self.surface.borrow();
+        let Some(s) = slot.as_ref().filter(|_| self.size.get() == px && !self.stale()) else {
+            drop(slot);
+            return self.paint(w, h, scale, draw);
+        };
+        // Whole pixels, or their neighbours would be mixed twice.
+        let (left, top) = (((part.x * scale).floor() as i32).max(0), ((part.y * scale).floor() as i32).max(0));
+        let (right, bottom) = (((part.right() * scale).ceil() as i32).min(px.0), ((part.bottom() * scale).ceil() as i32).min(px.1));
+        if left >= right || top >= bottom {
+            return Ok(());
+        }
+        unsafe {
+            let interop: ICompositionDrawingSurfaceInterop = s.cast()?;
+            let mut at = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(Some(&RECT { left, top, right, bottom }), &mut at)?;
+            dc.SetDpi(96.0, 96.0);
+            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: (at.x - left) as f32, M32: (at.y - top) as f32 };
+            dc.SetTransform(&base);
+            let mut p = Painter::new(&dc, &self.gfx, base, scale, (w, h));
+            p.clip(rect(left as f32 / scale, top as f32 / scale, (right - left) as f32 / scale, (bottom - top) as f32 / scale));
+            dc.Clear(None);
+            draw(&mut p);
+            p.unclip();
+            interop.EndDraw()
         }
     }
     /// Pixels that scale with the visual, for things that get magnified.

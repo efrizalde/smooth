@@ -6,7 +6,7 @@ use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
 use smooth_compose::play;
-use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
+use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Painter, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
 use smooth_core::date::Date;
@@ -28,9 +28,14 @@ pub struct Cx<'a> {
     pub ctx: Ctx,
     pub scale: f32,
     pub lens: &'a Lens,
+    /// All that has changed is in here, on this screen: a slider that is being dragged.
+    pub part: Option<Rect>,
 }
 
 const TILE: f32 = 480.0;
+fn touch(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
 /// Where strip `i` begins and how high it is. It ends on a whole pixel, or two strips would share one,
 /// and what is translucent would show a line there.
 fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
@@ -149,7 +154,8 @@ impl Body {
             out: Out::default(),
         })
     }
-    fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
+    /// `part`: nothing outside of it has changed.
+    fn paint(&mut self, cx: &Cx, w: &What, again: bool, part: Option<Rect>) -> Result<()> {
         let k = cx.scale;
         let tile = tile(k);
         let last = ((self.total / tile).ceil() as i32 - 1).max(0);
@@ -174,7 +180,7 @@ impl Body {
             }
             let l = &self.strips[&i];
             let out = &mut self.out;
-            l.paint(self.area.w, h, k, |p| {
+            let draw = |p: &mut Painter| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
                     if self.day.is_some() {
@@ -184,7 +190,11 @@ impl Body {
                     }
                     *out = ui.out;
                 })
-            })?;
+            };
+            match part.filter(|_| !fresh) {
+                Some(r) => l.paint_part(self.area.w, h, k, r.offset(-self.area.x, self.scroll - self.area.y - y), draw)?,
+                None => l.paint(self.area.w, h, k, draw)?,
+            }
             if fresh {
                 let top = (y * k).round();
                 l.visual.SetOffset(Vector3 { X: 0.0, Y: top, Z: 0.0 })?;
@@ -237,7 +247,7 @@ impl Body {
             return Ok(());
         }
         self.scroll = to;
-        self.paint(cx, w, false)?;
+        self.paint(cx, w, false, None)?;
         let spring = cx.motion.follow().filter(|_| before.is_some()).map(|s| Spring::new(s.omega * 0.6, 1.0));
         glide(&self.scroller, 0.0, -(to * cx.scale).round(), spring)?;
         self.mark(cx.scale, spring)
@@ -327,7 +337,7 @@ impl Body {
             return Ok(());
         }
         self.scroll = to;
-        self.paint(cx, w, false)?;
+        self.paint(cx, w, false, None)?;
         glide(&self.scroller, 0.0, -(to * cx.scale).round(), spring)?;
         self.mark(cx.scale, spring)?;
         if self.held {
@@ -344,7 +354,7 @@ impl Body {
     /// Begin where the page before this one had got to.
     fn resume(&mut self, cx: &Cx, w: &What, at: f32) -> Result<()> {
         self.scroll = at.clamp(0.0, self.limit());
-        self.paint(cx, w, false)?;
+        self.paint(cx, w, false, None)?;
         glide(&self.scroller, 0.0, -(self.scroll * cx.scale).round(), None)?;
         self.mark(cx.scale, None)
     }
@@ -448,7 +458,8 @@ impl Page {
     }
     /// Put a scrolled part where the chrome has left room for it. It stays where it was scrolled to,
     /// unless it shows something else now.
-    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, swap: bool) -> Result<Option<Body>> {
+    #[allow(clippy::too_many_arguments)]
+    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, swap: bool, part: Option<Rect>) -> Result<Option<Body>> {
         let Some((area, total)) = room else {
             match was {
                 Some(b) if swap => self.retire(cx, b)?,
@@ -477,7 +488,7 @@ impl Page {
                 b
             }
         };
-        b.paint(cx, w, true)?;
+        b.paint(cx, w, true, part)?;
         b.middle(cx, w)?;
         Ok(Some(b))
     }
@@ -492,7 +503,8 @@ impl Page {
 
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
-    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
+    /// `part`: nothing outside of it has changed.
+    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool, part: Option<Rect>) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
@@ -514,17 +526,21 @@ impl Page {
             self.part_out(cx, old.visual.cast()?, true)?;
         }
         let mut out = Out::default();
-        self.chrome.paint(at.w, at.h, k, |p| {
+        let draw = |p: &mut Painter| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             views::draw(&mut ui, w);
             out = ui.out;
-        })?;
+        };
+        match part {
+            Some(r) => self.chrome.paint_part(at.w, at.h, k, r, draw)?,
+            None => self.chrome.paint(at.w, at.h, k, draw)?,
+        }
         self.out = out;
         self.parts(cx, soft)?;
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
-        self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
-        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), false)?;
+        self.body = self.lay(cx, w, body, self.out.body, None, swap, part)?;
+        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), false, part)?;
         if swap {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
@@ -1097,7 +1113,7 @@ impl Surface {
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
-        s.page.paint(cx, &s.glass, what, r, false)?;
+        s.page.paint(cx, &s.glass, what, r, false, None)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
@@ -1148,7 +1164,7 @@ impl Surface {
             // The chrome is painted again where it stands; only the list cross-fades.
             self.key = key;
             self.swapped = true;
-            self.page.paint(cx, &self.glass, what, r, true)?;
+            self.page.paint(cx, &self.glass, what, r, true, None)?;
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
@@ -1164,7 +1180,7 @@ impl Surface {
                     self.glass.pin(&next.above, next.size.w, next.size.h)?;
                     next.ring = Some(f);
                 }
-                next.paint(cx, &self.glass, what, r, false)
+                next.paint(cx, &self.glass, what, r, false, None)
             };
             // Half a page must not stay behind.
             fill().inspect_err(|_| next.remove(&self.glass))?;
@@ -1175,8 +1191,10 @@ impl Surface {
             let left = was.leave(out);
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
-        } else if sized || other || dirty & views::shown_topics(cx.st, what) != 0 {
-            self.page.paint(cx, &self.glass, what, r, false)?;
+        } else if sized || other {
+            self.page.paint(cx, &self.glass, what, r, false, None)?;
+        } else if dirty & views::shown_topics(cx.st, what) != 0 && cx.part.is_none_or(|p| touch(p, r)) {
+            self.page.paint(cx, &self.glass, what, r, false, cx.part.map(|p| p.offset(-r.x, -r.y)))?;
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
@@ -1188,7 +1206,7 @@ impl Surface {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
-        next.paint(cx, &self.glass, &self.what, self.rect, false).inspect_err(|_| next.remove(&self.glass))?;
+        next.paint(cx, &self.glass, &self.what, self.rect, false, None).inspect_err(|_| next.remove(&self.glass))?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;
         }

@@ -37,7 +37,7 @@ pub enum Grab {
         take: Option<u64>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
-    Slide(Slide, Rect, bool),
+    Slide(Slide, Rect, bool, isize),
     Text(Field, Slot),
     /// A list by the mark at its edge, and how far down the mark.
     Scroll(Slot, f32),
@@ -212,7 +212,7 @@ impl App {
                     _ => {}
                 }
             }
-            Grab::Slide(s, r, thick) => {
+            Grab::Slide(s, r, thick, _) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
                 self.slide(&s, r, thick, x);
             }
@@ -596,7 +596,7 @@ impl App {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
                 self.slide(s, r, thick, x);
-                Grab::Slide(s.clone(), r, thick)
+                Grab::Slide(s.clone(), r, thick, self.screens[n].m.id)
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
@@ -758,7 +758,11 @@ impl App {
 
     fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
         let v = if thick { (x - r.x - r.h / 2.0) / (r.w - r.h) } else { (x - r.x) / r.w };
-        self.slide_to(s, v.clamp(0.0, 1.0));
+        let v = v.clamp(0.0, 1.0);
+        // It stays under the finger, while what it sets may only know whole steps.
+        self.st.sliding = Some((s.clone(), v));
+        self.slid = true;
+        self.slide_to(s, v);
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
@@ -797,11 +801,15 @@ impl App {
                 self.st.size = Some(General::size_at(v));
                 self.dirty |= topic::VIEW;
             }
-            Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            // Everything gets another look with each step, so there are not more of them than one can see.
+            Slide::Tint => self.set(|c| c.look.tint = 0.3 + (0.65 * v * 50.0).round() / 50.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        // What else shows it was left as it was until now.
+        self.dirty |= slide_topic(s).unwrap_or(topic::VIEW);
+        self.st.sliding = None;
         match (s, &self.st.track) {
             // A song is moved once, when the finger lifts.
             (Slide::Seek, Some(t)) => {
@@ -1894,10 +1902,45 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     }
 }
 
+/// What changes with a slider, if that is all that changes.
+pub fn slide_topic(s: &Slide) -> Option<u32> {
+    match s {
+        Slide::Volume | Slide::App(_) | Slide::Brightness(_) => Some(topic::SOUND),
+        Slide::Seek => Some(topic::MEDIA),
+        // These change more than themselves.
+        Slide::Distance | Slide::Size | Slide::Tint | Slide::IconSize => None,
+    }
+}
+/// The place of a slider with the numbers beside and above it.
+pub fn slide_place(r: Rect, thick: bool) -> Rect {
+    let (left, up) = if thick { (3.0, 3.0) } else { (64.0, 28.0) };
+    rect(r.x - left, r.y - up, r.w + left + 72.0, r.h + up + 4.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_dragged_slider_stays_under_the_finger() {
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = crate::ui::tests::state();
+        let r = rect(80.0, 40.0, 132.0, 28.0);
+        // The setting only knows whole steps, and other sliders stand where they stood.
+        let stands = |st: &State, s: Slide| easel.draw(st, crate::ui::tests::screen(1080.0), (300.0, 100.0), |ui| ui.slider(r, 0.5, None, "Size", s).glow = None).spots[0].value;
+        assert_eq!(stands(&st, Slide::Size), 0.5);
+        st.sliding = Some((Slide::Size, 0.53));
+        assert_eq!((stands(&st, Slide::Size), stands(&st, Slide::Tint)), (0.53, 0.5));
+    }
+    #[test]
+    fn what_is_painted_while_dragging_has_the_numbers_in_it() {
+        // A thick one with its number to the right, and a line with a name and a number above it, or with times beside it.
+        let (thick, thin) = (rect(100.0, 50.0, 132.0, 28.0), rect(100.0, 50.0, 200.0, 14.0));
+        let holds = |a: Rect, b: Rect| a.x <= b.x && a.y <= b.y && a.right() >= b.right() && a.bottom() >= b.bottom();
+        assert!(holds(slide_place(thick, true), rect(100.0, 50.0, 132.0 + 66.0, 28.0)));
+        assert!(holds(slide_place(thin, false), rect(100.0, 24.0, 200.0, 24.0)));
+        assert!(holds(slide_place(thin, false), rect(44.0, 50.0, 312.0, 14.0)));
+    }
     #[test]
     fn a_whole_window_shows_after_a_rest_and_changes_at_once() {
         assert_eq!(peek_change(None, Some(1), true), Peek::Wait);

@@ -624,6 +624,8 @@ pub struct State {
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    /// The slider that is being dragged, and where the finger is on it.
+    pub sliding: Option<(Slide, f32)>,
     pub results: Vec<Hit>,
     /// What the search in the middle of the screen shows below its field.
     pub card: Option<What>,
@@ -782,6 +784,7 @@ impl State {
             month: false,
             drafts: Default::default(),
             field: None,
+            sliding: None,
             results: vec![],
             card: None,
             start_folder: None,

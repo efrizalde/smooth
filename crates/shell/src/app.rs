@@ -302,6 +302,10 @@ pub struct App {
     visible: bool,
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
+    /// The sign of the volume that was painted last.
+    loud: char,
+    /// The slider under the finger has moved since the last picture.
+    pub slid: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
     /// Whether the volume of single programs can be seen.
@@ -467,6 +471,8 @@ impl App {
             xbox: false,
             visible: true,
             looks: 0,
+            loud: ' ',
+            slid: false,
             listening: None,
             mixing: false,
             songs: HashMap::new(),
@@ -610,10 +616,18 @@ impl App {
         if !self.st.bookmarks.is_empty() && !(self.st.cfg.search.bookmarks && self.panel().is_some_and(What::searches)) {
             (self.st.bookmarks, self.st.results) = (Vec::new(), Vec::new());
         }
+        // The slider has moved, but not far enough for what it sets.
+        if std::mem::take(&mut self.slid) && self.dirty == 0 {
+            self.shown.part = self.held_slider();
+            self.refresh(topic::VIEW);
+            self.shown.part = None;
+        }
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
+            self.shown.part = self.only_slider(dirty);
             self.refresh(dirty);
+            self.shown.part = None;
         }
         if self.peeked.is_some_and(|h| !self.peek_panel_hovered() || !self.st.wins.iter().any(|w| w.hwnd == h)) {
             self.end_peek();
@@ -630,6 +644,27 @@ impl App {
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
 
+    /// The place of the slider that is being dragged, if nothing else has changed. Painting a whole panel, and the bar on
+    /// every screen, for each step of the pointer takes longer than a frame, however quickly it is asked for.
+    fn only_slider(&mut self, dirty: u32) -> Option<(isize, Rect)> {
+        let loud = crate::views::bar::volume_glyph(&self.st);
+        let sign = std::mem::replace(&mut self.loud, loud) != loud;
+        let crate::input::Grab::Slide(s, ..) = &self.grab else { return None };
+        let only = crate::input::slide_topic(s).is_some_and(|t| dirty & !t == 0);
+        // The sign of the volume is in the bar, too.
+        if only && !sign {
+            self.held_slider()
+        } else {
+            None
+        }
+    }
+    /// On which screen it is, and where.
+    fn held_slider(&self) -> Option<(isize, Rect)> {
+        match &self.grab {
+            crate::input::Grab::Slide(_, r, thick, monitor) => Some((*monitor, crate::input::slide_place(*r, *thick))),
+            _ => None,
+        }
+    }
     fn refresh(&mut self, dirty: u32) {
         let mut failed = false;
         let mut whole = dirty == topic::ALL;
@@ -643,6 +678,7 @@ impl App {
             }
             self.restyle();
             (failed, whole) = (false, true);
+            self.shown.part = None;
             for s in &mut self.screens {
                 failed |= s.refresh(&self.st, self.motion, &self.shown, topic::ALL).is_err();
             }
@@ -1907,6 +1943,7 @@ impl App {
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
         self.grab = crate::input::Grab::None;
+        self.st.sliding = None;
         self.st.pin_drag = None;
         self.st.start_folder = None;
         self.cancel(Tick::StartGroup);

@@ -312,6 +312,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) -> &mut Spot {
+        let value = self.st.sliding.as_ref().filter(|x| x.0 == slide).map_or(value, |x| x.1);
         let v = value.clamp(0.0, 1.0);
         let q = r.h / 2.0;
         self.p.fill(r, q, self.c.track);

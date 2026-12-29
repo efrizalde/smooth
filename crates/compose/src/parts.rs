@@ -310,15 +310,20 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
 /// The blinking line in a text field.
 pub struct Caret {
     pub visual: SpriteVisual,
+    at: Cell<Option<Rect>>,
 }
 impl Caret {
     pub fn new(gfx: &Gfx, col: Color) -> Result<Caret> {
         let visual = gfx.compositor.CreateSpriteVisual()?;
         visual.SetBrush(&gfx.compositor.CreateColorBrushWithColor(ui_color(col))?)?;
-        Ok(Caret { visual })
+        Ok(Caret { visual, at: Cell::new(None) })
     }
     /// Every move starts the blink over, so it is always visible while typing.
     pub fn place(&self, r: Rect) -> Result<()> {
+        // Painted again around it: it goes on blinking.
+        if self.at.replace(Some(r)) == Some(r) {
+            return Ok(());
+        }
         self.visual.SetOffset(v3(r.x.round(), r.y.round()))?;
         self.visual.SetSize(v2(r.w.max(1.0).round(), r.h.round()))?;
         let c = self.visual.Compositor()?;

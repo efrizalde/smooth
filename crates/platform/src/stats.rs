@@ -1,6 +1,7 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
 use crate::util::{file_stem, image_path, process_path};
 use crate::wins::{describe, is_shell};
+use smooth_core::flow::{Count, Flow};
 use smooth_core::search::part_of_windows;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -53,7 +54,8 @@ pub struct Program {
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
-    net: Option<(u64, u64, Instant)>,
+    net: Flow,
+    net_at: Option<Instant>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
     /// `(creation_time, kernel + user)` per PID for `top()`.
@@ -84,14 +86,10 @@ impl Sampler {
         unsafe {
             let _ = GlobalMemoryStatusEx(&mut m);
         }
-        let (rx, tx) = traffic();
+        let traffic = traffic();
         let now = Instant::now();
-        let (mut down, mut up) = (0.0, 0.0);
-        if let Some((r0, t0, at)) = self.net {
-            let s = (now - at).as_secs_f64().max(0.001);
-            (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
-        }
-        self.net = Some((rx, tx, now));
+        let secs = self.net_at.replace(now).map_or(0.0, |at| (now - at).as_secs_f64());
+        let (down, up) = self.net.speed(traffic, secs);
         let mut list = if disks { self::disks() } else { vec![] };
         if disk_activity && !list.is_empty() {
             self.activity(&mut list);
@@ -132,15 +130,21 @@ impl Sampler {
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
         let walked = walk(|pid, p| {
-            let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
-            let _ = unsafe { GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
+            // The number Task Manager shows. Older builds do not know it and refuse the larger structure.
+            let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
+            unsafe {
+                if GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32).is_err() {
+                    let _ = GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
+                    c.PrivateWorkingSetSize = c.PrivateUsage;
+                }
+            }
             let (created, used) = times(p);
             let cpu = process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
             seen.insert(pid, (created, used));
             if let Some(exe) = image_path(p) {
                 let entry = by_exe.entry(exe).or_insert((0.0, 0));
                 entry.0 += cpu;
-                entry.1 += c.PrivateUsage as u64;
+                entry.1 += c.PrivateWorkingSetSize as u64;
             }
         });
         if !walked {
@@ -261,18 +265,15 @@ fn process_cpu(old: Option<(u64, u64)>, created: u64, used: u64, dt: u64) -> f32
     }
 }
 
-fn traffic() -> (u64, u64) {
+fn traffic() -> Option<Count> {
     unsafe {
         // Only the interface that leads to the internet; virtual ones would count twice.
         let mut i = 0u32;
         if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
-            return (0, 0);
+            return None;
         }
         let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
-        if GetIfEntry2(&mut row).is_err() {
-            return (0, 0);
-        }
-        (row.InOctets, row.OutOctets)
+        GetIfEntry2(&mut row).is_ok().then_some(Count { adapter: i, down: row.InOctets, up: row.OutOctets })
     }
 }
 

@@ -15,52 +15,78 @@ use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::slash::{self, Group, Typed, Word};
 use smooth_core::{calc, query, quickadd, search};
+use smooth_platform::apps::App;
 use smooth_platform::stats::Program;
 use smooth_platform::util::file_stem;
 use std::rc::Rc;
 
-/// Pages of Windows settings people look for, with words they might type.
-const PAGES: &[(&str, &str, char)] = &[
-    ("Display", "ms-settings:display", g::SCREEN),
-    ("Sound", "ms-settings:sound", g::SPEAKER),
-    ("Bluetooth and devices", "ms-settings:bluetooth", g::BLUETOOTH),
-    ("Wi-Fi", "ms-settings:network-wifi", g::WIFI[4]),
-    ("Network and internet", "ms-settings:network", g::NETWORK),
-    ("Wallpaper", "ms-settings:personalization-background", g::PICTURE),
-    ("Colours", "ms-settings:personalization-colors", g::BRUSH),
-    ("Installed apps", "ms-settings:appsfeatures", g::APPS),
-    ("Default apps", "ms-settings:defaultapps", g::APPS),
-    ("Startup apps", "ms-settings:startupapps", g::APPS),
-    ("Windows Update", "ms-settings:windowsupdate", g::RESTART),
-    ("Power and sleep", "ms-settings:powersleep", g::POWER),
-    ("Storage", "ms-settings:storagesense", g::DISK),
-    ("Mouse", "ms-settings:mousetouchpad", g::SETTINGS),
-    ("Keyboard", "ms-settings:easeofaccess-keyboard", g::KEYBOARD),
-    ("Language and region", "ms-settings:regionlanguage", g::GLOBE),
-    ("Date and time", "ms-settings:dateandtime", g::CLOCK),
-    ("Printers and scanners", "ms-settings:printers", g::FILE),
-    ("Accounts", "ms-settings:yourinfo", g::PERSON),
-    ("Privacy and security", "ms-settings:privacy", g::SHIELD),
-    ("Windows Security", "windowsdefender:", g::SHIELD),
-    ("Night light", "ms-settings:nightlight", g::NIGHT),
-    ("Taskbar", "ms-settings:taskbar", g::APPS),
-    ("About this PC", "ms-settings:about", g::INFO),
+/// Pages of Windows settings and tools people look for: the name, what they might type instead, separated by commas, and
+/// what to open. Without a colon in it that is a file in the folder of the system.
+const PAGES: &[(&str, &str, &str, char)] = &[
+    ("Display", "screen resolution, scaling, refresh rate", "ms-settings:display", g::SCREEN),
+    ("Sound", "speakers, microphone, headphones", "ms-settings:sound", g::SPEAKER),
+    ("Volume mixer", "", "ms-settings:apps-volume", g::SPEAKER),
+    ("Bluetooth and devices", "", "ms-settings:bluetooth", g::BLUETOOTH),
+    ("Wi-Fi", "", "ms-settings:network-wifi", g::WIFI[4]),
+    ("Network and internet", "Ethernet, proxy, IP address", "ms-settings:network", g::NETWORK),
+    ("VPN", "", "ms-settings:network-vpn", g::SHIELD),
+    ("Wallpaper", "desktop background", "ms-settings:personalization-background", g::PICTURE),
+    ("Colours", "dark mode, light mode, accent color", "ms-settings:personalization-colors", g::BRUSH),
+    ("Lock screen", "", "ms-settings:lockscreen", g::LOCK),
+    ("Fonts", "", "ms-settings:fonts", g::TEXT),
+    ("Installed apps", "uninstall a program, add or remove programs", "ms-settings:appsfeatures", g::APPS),
+    ("Default apps", "default browser, file types", "ms-settings:defaultapps", g::APPS),
+    ("Startup apps", "", "ms-settings:startupapps", g::APPS),
+    ("Optional features", "", "ms-settings:optionalfeatures", g::ADD),
+    ("Windows Update", "check for updates", "ms-settings:windowsupdate", g::RESTART),
+    ("Recovery", "reset this PC, advanced startup", "ms-settings:recovery", g::RESTART),
+    ("Power and sleep", "battery, screen timeout", "ms-settings:powersleep", g::POWER),
+    ("Storage", "free up space, temporary files", "ms-settings:storagesense", g::DISK),
+    ("Mouse", "", "ms-settings:mousetouchpad", g::SETTINGS),
+    ("Touchpad", "", "ms-settings:devices-touchpad", g::SETTINGS),
+    ("Keyboard", "on-screen keyboard, sticky keys", "ms-settings:easeofaccess-keyboard", g::KEYBOARD),
+    ("Language and region", "add a language, keyboard layout", "ms-settings:regionlanguage", g::GLOBE),
+    ("Date and time", "time zone", "ms-settings:dateandtime", g::CLOCK),
+    ("Printers and scanners", "", "ms-settings:printers", g::FILE),
+    ("Accounts", "", "ms-settings:yourinfo", g::PERSON),
+    ("Sign-in options", "password, PIN, fingerprint", "ms-settings:signinoptions", g::KEY),
+    ("Privacy and security", "camera, location, permissions", "ms-settings:privacy", g::SHIELD),
+    ("Windows Security", "antivirus, firewall, virus scan", "windowsdefender:", g::SHIELD),
+    ("Device encryption", "BitLocker", "ms-settings:deviceencryption", g::LOCK),
+    ("Notifications", "do not disturb", "ms-settings:notifications", g::BELL),
+    ("Accessibility", "text size, magnifier, animation effects, contrast", "ms-settings:easeofaccess", g::ACCESS),
+    ("Night light", "", "ms-settings:nightlight", g::NIGHT),
+    ("Taskbar", "", "ms-settings:taskbar", g::APPS),
+    ("About this PC", "computer name, Windows version, system information", "ms-settings:about", g::INFO),
+    ("Device Manager", "drivers", "devmgmt.msc", g::CPU),
+    ("Disk Management", "partitions, drive letters", "diskmgmt.msc", g::DISK),
+    ("Windows features", "turn Windows features on or off", "OptionalFeatures.exe", g::ADD),
+    ("Event Viewer", "", "eventvwr.msc", g::TODO),
+    ("Task Scheduler", "", "taskschd.msc", g::TIMER),
+    ("Advanced system settings", "environment variables, virtual memory", "SystemPropertiesAdvanced.exe", g::SETTINGS),
+    ("Create a restore point", "System Restore", "SystemPropertiesProtection.exe", g::RESTART),
+    ("Control Panel", "", "control.exe", g::SETTINGS),
+    ("Network connections", "", "shell:::{7007ACC7-3202-11D1-AAD2-00805FC1270E}", g::NETWORK),
+    ("Power options", "power plan", "shell:::{025A5937-A6BE-4686-A844-36FE4BEC8B6D}", g::BOLT),
+    ("Credential Manager", "saved passwords", "shell:::{1206F5F1-0569-412C-8FEC-3204630DFB70}", g::KEY),
 ];
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
 }
 
-pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
-    let key = st.cfg.bar.icons.get(id).cloned().unwrap_or(id.into());
+fn app_hit(st: &State, app: &App, score: i32) -> Hit {
+    let id = app.id.as_str();
     let game = id.starts_with("steam:");
-    let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
-    h.more = with_app(st, id).concat();
+    let mut h = hit(&app.name, "", IconRef::App(id.into()), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
+    h.more = app_actions(st, id, Some(app)).concat();
     h
 }
 /// Where the program of an app is.
 pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
-    let a = st.app(id);
+    app_place(id, st.app(id))
+}
+fn app_place(id: &str, a: Option<&App>) -> Option<(char, &'static str, Act)> {
     let act = match a {
         // A pinned program goes by its path.
         None if id.contains(":\\") => Act::Reveal(id.into()),
@@ -72,11 +98,14 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
 }
 /// What else can be done with an app: to run it, to have it at hand, to be rid of it.
 pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
+    app_actions(st, id, st.app(id))
+}
+fn app_actions(st: &State, id: &str, app: Option<&App>) -> [Vec<(char, &'static str, Act)>; 3] {
     let mut run = vec![];
     if !id.starts_with("steam:") {
         run.push((g::SHIELD, tr("Run as administrator"), Act::Admin(id.into())));
     }
-    run.extend(place(st, id));
+    run.extend(app_place(id, app));
     if let Some((family, _)) = id.split_once('!') {
         run.push((g::SETTINGS, tr("App settings"), Act::Url(format!("ms-settings:appsfeatures-app?{family}"))));
     }
@@ -85,7 +114,7 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     let bar = st.pins().iter().any(|p| p == id);
     v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
-    let gone = match st.app(id).map_or(&Remove::No, |a| &a.remove) {
+    let gone = match app.map_or(&Remove::No, |a| &a.remove) {
         Remove::No => vec![],
         // Steam asks by itself, and the list of Windows has a button of its own.
         Remove::Steam(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Uninstall(id.into()))],
@@ -101,42 +130,10 @@ pub fn pins_changed(st: &mut State) {
         h.more = more.unwrap_or(std::mem::take(&mut h.more));
     }
 }
-/// What a result is remembered by. None for the web, sums and timers, which are made of what was typed, and for windows,
-/// which close. What ends the session has none either: a habit should not bring it closer to a hasty Enter.
-fn key(h: &Hit) -> Option<String> {
-    match (&h.act, &h.icon) {
-        (Act::Launch(id), _) => Some(id.clone()),
-        (Act::Url(path), IconRef::File(_)) => Some(path.clone()),
-        (Act::Url(u), _) if h.sub == smooth_core::APP || h.sub == tr("Windows settings") => Some(u.clone()),
-        (Act::Open(w), _) if h.sub == smooth_core::APP => Some(format!("{w:?}")),
-        (Act::Focus, _) => Some("Focus".into()),
-        (Act::ColorPicker, _) => Some("ColorPicker".into()),
-        // By the word alone: what followed it was typed.
-        (Act::Fill(t), _) => match slash::typed(t) {
-            Some(Typed::Word(w, _)) => Some(format!("/{}", w.entry().word)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-/// Count what is being opened. Says whether there is something new to save.
-pub fn learn(st: &mut State, h: &Hit) -> bool {
-    let Some(k) = key(h).filter(|_| st.cfg.search.learn) else { return false };
-    st.habits.used(&k, st.now);
-    true
-}
-/// Both here and in `learn` the time is `st.now`: local and up to a minute old, which is nothing against weeks.
-fn habit(st: &State, h: &Hit) -> i32 {
-    if st.habits.is_empty() || !st.cfg.search.learn {
-        return 0;
-    }
-    key(h).map_or(0, |k| st.habits.boost(&k, st.now))
-}
-pub fn file_hit(st: &State, f: &smooth_platform::files::Hit) -> Hit {
+pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     let dir = std::path::Path::new(&f.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut h = hit(&f.name, &dir, IconRef::File(f.path.clone()), if f.folder { tr("Folder") } else { tr("File") }, Act::Url(f.path.clone()), 60);
     h.more = vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())), (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone()))];
-    h.score += habit(st, &h);
     h
 }
 /// A command, in every shell there is. Nothing runs before one of them is chosen.
@@ -176,8 +173,8 @@ fn bookmarks(st: &State, q: &str) -> Vec<Hit> {
     for b in &st.bookmarks {
         // Among thousands of titles there are always some with the right letters in between others, which is worth 200 at most.
         let good = |s: &i32| *s > 200;
-        let title = search::score(q, &b.title).filter(good).map(|s| s - 40);
-        let host = search::score(q, b.host()).filter(good).map(|s| s - 200);
+        let title = search::score_exact(q, &b.title).filter(good).map(|s| s - 40);
+        let host = search::score_exact(q, b.host()).filter(good).map(|s| s - 200);
         v.extend(title.max(host).map(|s| (s, b)));
     }
     v.sort_by_key(|(s, b)| (-s, b.title.len()));
@@ -197,7 +194,7 @@ fn to_end(st: &State, name: &str) -> Vec<Hit> {
     let vague = 400 * name.split_whitespace().count() as i32;
     let found = st.programs.iter().filter_map(|p| {
         let title = program_name(st, p);
-        let s = search::score(name, &title).max(search::score(name, &file_stem(&p.exe))).filter(|s| *s > vague)?;
+        let s = search::score_exact(name, &title).max(search::score_exact(name, &file_stem(&p.exe))).filter(|s| *s > vague)?;
         let sub = if p.ids.len() > 1 { format!("{} · {}", p.exe, p.ids.len()) } else { p.exe.clone() };
         Some(hit(&title, &sub, IconRef::App(p.exe.clone()), tr("Process"), Act::Open(What::Menu(Menu::End(p.clone()))), 900 + (s / 10).min(99)))
     });
@@ -230,8 +227,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let named = asked.words.as_str();
     let mut v = vec![web];
-    if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
-        let s = calc::show(x);
+    let comma = smooth_platform::util::decimal_comma();
+    if let Some(x) = calc::eval(q, comma, smooth_platform::util::thousand_points()) {
+        let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     if let Some(name) = search::end(q) {
@@ -244,17 +242,25 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
+    let count = named.split_whitespace().count() as i32;
+    let other = search::other_layout(named);
+    // Typed in the other layout by mistake. What was typed right comes first.
+    let mistaken = |name: &str| other.as_deref().filter(|o| o.is_ascii() || !name.is_ascii()).and_then(|o| search::score_exact(o, name)).map(|s| s - 90);
+    let score = |name: &str| search::score(named, name).max(mistaken(name));
+    let habits = st.habits.lifts(named);
+    let habit = |what: &str| habits.get(what).copied().unwrap_or(0);
     for a in &st.apps {
-        if let Some(s) = search::score(named, &a.name) {
+        if let Some(s) = score(&a.name).max(search::program_score(named, &a.target)) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, &a.id, s + known));
+            v.push(app_hit(st, a, s + known + habit(&a.id)));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands: [(&'static str, char, Act); 14] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
+        ("Hibernate", g::HIBERNATE, Act::Session(Session::Hibernate)),
         ("Restart", g::RESTART, Act::Session(Session::Restart)),
         ("Shut down", g::POWER, Act::Session(Session::ShutDown)),
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
@@ -263,14 +269,16 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
-        ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
+        ("Task Manager", g::SPEED, Act::Url(smooth_platform::util::system("taskmgr.exe"))),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands.clone() {
-        if name == "Weather" && st.weather.is_none() {
+        if name == "Weather" && st.weather.is_none() || name == "Hibernate" && !st.can_hibernate {
             continue;
         }
-        if let Some(s) = search::score(named, tr(name)).max(search::score(named, name)) {
+        // Nobody wants the computer to restart because of a slip in "reset".
+        let found = |name: &str| if matches!(act, Act::Session(_)) { search::score_exact(named, name) } else { score(name) };
+        if let Some(s) = found(tr(name)).max(found(name)) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
@@ -279,7 +287,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if commands.iter().any(|c| c.0 == e.name && (c.0 != "Weather" || st.weather.is_some())) {
             continue;
         }
-        if let Some(s) = search::score(named, tr(e.name)).max(search::score(named, e.name)) {
+        if let Some(s) = score(tr(e.name)).max(score(e.name)) {
             let fill = || (Act::Fill(format!("/{} ", e.word)), String::new());
             let (act, why) = match action(st, e.is, "").filter(|_| !e.is.shows()) {
                 // What cannot be done now says why.
@@ -291,14 +299,22 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(e.name), sub, IconRef::Glyph(glyph(e.is)), tr("Command"), act, s - 30));
         }
     }
-    for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(named, tr(name)).max(search::score(named, name)) {
-            v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
+    for (name, also, url, glyph) in PAGES {
+        // Exactly, and more than letters here and there: there are many of them.
+        let called = [*also, tr(also)].into_iter().flat_map(|w| w.split(", ")).filter_map(|w| search::score_exact(named, w)).max().filter(|s| *s > 230 * count);
+        let tool = !url.contains(':');
+        let file = tool.then(|| search::program_score(named, url)).flatten();
+        let Some(s) = score(tr(name)).max(score(name)).max(called.map(|s| s - 25)).max(file) else { continue };
+        // Windows has some of its tools among its apps.
+        if tool && st.apps.iter().any(|a| a.target.rsplit('\\').next().is_some_and(|f| f.eq_ignore_ascii_case(url))) {
+            continue;
         }
+        let (sub, kind, to) = if tool { (*url, tr("App"), smooth_platform::util::system(url)) } else { (tr("Windows settings"), tr("Settings"), url.to_string()) };
+        v.push(hit(tr(name), sub, IconRef::Glyph(*glyph), kind, Act::Url(to), s - 45 + habit(url)));
     }
     for w in &st.wins {
         if named.chars().count() >= 3 {
-            if let Some(s) = search::score(named, &w.title).filter(|s| *s > 100) {
+            if let Some(s) = search::score_exact(named, &w.title).max(mistaken(&w.title)).filter(|s| *s > 100) {
                 let id = st.owner.get(&w.hwnd).cloned().unwrap_or_default();
                 v.push(hit(&w.title, &st.app_name(&id), IconRef::App(id), tr("Open window"), Act::Window(w.hwnd), s - 70));
             }
@@ -308,9 +324,17 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if let Some(u) = search::as_url(q) {
         v.push(hit(q, tr("Open in the browser"), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(u), 940));
     }
-    v.iter_mut().for_each(|h| h.score += habit(st, h));
     sort(&mut v);
     v
+}
+/// The name a result is remembered by when it is chosen: apps, tools and pages of the settings. What is typed to find
+/// anything else, the web above all, is nobody's business and is not written down.
+pub fn habit(h: &Hit) -> Option<&str> {
+    match &h.act {
+        Act::Launch(id) => Some(id),
+        Act::Url(u) => PAGES.iter().map(|p| p.2).find(|p| u == p || !p.contains(':') && u.ends_with(p)),
+        _ => None,
+    }
 }
 fn glyph(w: Word) -> char {
     match w {
@@ -579,7 +603,7 @@ mod tests {
         assert_eq!(shells(&results(&st, q)), [Shell::PowerShell, Shell::Cmd]);
         // The apps are known a moment later. Files found for what was typed before have nothing to do with it.
         st.apps.push(smooth_platform::apps::App { id: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into(), name: "Terminal".into(), ..Default::default() });
-        let file = file_hit(&st, &smooth_platform::files::Hit { name: "echo.txt".into(), path: r"C:\echo.txt".into(), folder: false });
+        let file = file_hit(&smooth_platform::files::Hit { name: "echo.txt".into(), path: r"C:\echo.txt".into(), folder: false });
         let v = refresh(&st, q, &[file]);
         assert_eq!(shells(&v), Shell::ALL);
         assert_eq!((v[1].sub.as_str(), spoken(&v[1]), spoken(&results(&st, "notep")[0])), ("Run in Command Prompt", "Run in Command Prompt", "App"));
@@ -598,6 +622,92 @@ mod tests {
         assert!(matches!(as_admin(&results(&st, "notep")[0]), Some(Act::Admin(id)) if id == "notepad"));
         assert!(matches!(as_admin(&results(&st, "> dir")[1]), Some(Act::Run(Shell::Cmd, c, true)) if c == "dir"));
         assert!(as_admin(&results(&st, "2+2")[0]).is_none());
+    }
+    #[test]
+    fn a_slip_finds_an_app_but_ends_no_session() {
+        let st = state();
+        assert_eq!(results(&st, "claculator")[0].title, "Calculator");
+        for q in ["reset", "shot down", "sleap"] {
+            assert!(!results(&st, q).iter().any(|h| matches!(h.act, Act::Session(_))), "{q}");
+        }
+        assert!(matches!(results(&st, "restart")[0].act, Act::Session(Session::Restart)));
+    }
+    #[test]
+    fn the_wrong_layout_finds_the_same() {
+        let mut st = state();
+        (st.apps[0].name, st.apps[1].name) = ("Discord".into(), "Блокнот".into());
+        for (typed, found) in [("вшысщкв", "Discord"), (",kjryjn", "Блокнот"), ("ыщгтв", "Sound")] {
+            assert_eq!(results(&st, typed)[0].title, found);
+        }
+        assert!(!results(&st, "куыефке").iter().any(|h| matches!(h.act, Act::Session(_))), "that is restart");
+        st.apps[2].name = "вшысщкв".into();
+        assert_eq!(results(&st, "вшысщкв")[0].title, "вшысщкв");
+    }
+    #[test]
+    fn a_hit_uses_the_matched_app_for_its_name_and_actions() {
+        let st = state();
+        let app = App { id: "notes".into(), name: "Notes".into(), target: r"C:\Notes\notes.exe".into(), remove: Remove::Entry(Default::default()), ..Default::default() };
+        let h = app_hit(&st, &app, 100);
+        assert_eq!(h.title, app.name);
+        assert!(h.more.iter().any(|m| matches!(&m.2, Act::Reveal(path) if path == &app.target)));
+        assert!(h.more.iter().any(|m| matches!(&m.2, Act::Open(What::Menu(Menu::Uninstall(id))) if id == &app.id)));
+    }
+    #[test]
+    fn what_was_chosen_before_comes_first() {
+        let mut st = state();
+        let first = |st: &State, q: &str| results(st, q)[0].title.clone();
+        assert_eq!(first(&st, "not"), "Notion");
+        let chosen = results(&st, "not").into_iter().find(|h| h.title == "Notepad").unwrap();
+        st.habits.learn("not", habit(&chosen).unwrap(), 1);
+        assert_eq!((first(&st, "not"), first(&st, "no"), first(&st, "noti")), ("Notepad".into(), "Notepad".into(), "Notion".into()));
+        assert!(results(&st, "zzzz").iter().all(|h| habit(h).is_none()), "the web is not remembered");
+    }
+    #[test]
+    fn settings_answer_to_what_people_call_them() {
+        let st = state();
+        for (q, name) in [
+            ("dark mode", "Colours"),
+            ("resolution", "Display"),
+            ("add or remove", "Installed apps"),
+            ("bitlocker", "Device encryption"),
+            ("environment var", "Advanced system settings"),
+            ("restore point", "Create a restore point"),
+            ("time zone", "Date and time"),
+        ] {
+            let found: Vec<_> = results(&st, q).into_iter().filter(|h| h.title == name).collect();
+            assert!(found.len() == 1 && results(&st, q)[0].title == name, "{q}");
+        }
+        assert!(!results(&st, "rkm").iter().any(|h| h.title == "Colours"), "letters here and there are not enough");
+    }
+    #[test]
+    fn a_program_is_found_by_its_file() {
+        let mut st = state();
+        for (id, name, target) in [("git", "Git CMD", r"C:\Git\git-cmd.exe"), ("cmd", "Eingabeaufforderung", r"C:\Windows\System32\cmd.exe"), ("chat", "Chat", r"C:\Chat\Update.exe")] {
+            st.apps.push(App { id: id.into(), name: name.into(), target: target.into(), ..Default::default() });
+        }
+        for (q, name) in [("cmd", "Eingabeaufforderung"), ("CMD.exe", "Eingabeaufforderung"), ("git cmd", "Git CMD"), ("devmgmt.msc", "Device Manager"), ("diskmgmt", "Disk Management")] {
+            assert_eq!(results(&st, q)[0].title, name, "{q}");
+        }
+        assert!(!results(&st, "update").iter().any(|h| h.title == "Chat"));
+    }
+    #[test]
+    fn tools_of_windows_are_found_once() {
+        let mut st = state();
+        let hits = |st: &State| results(st, "device man").into_iter().filter(|h| h.title.starts_with("Device")).collect::<Vec<_>>();
+        let found = hits(&st);
+        assert!(matches!(&found[..], [Hit { act: Act::Url(u), .. }] if u.to_lowercase().ends_with(r"\system32\devmgmt.msc")), "by its full path");
+        assert_eq!(habit(&found[0]), Some("devmgmt.msc"));
+        // Some have it in their Start menu.
+        (st.apps[0].name, st.apps[0].target) = ("Device Manager".into(), r"C:\Windows\system32\devmgmt.msc".into());
+        assert!(matches!(&hits(&st)[..], [Hit { act: Act::Launch(_), .. }]));
+    }
+    #[test]
+    fn hibernate_is_found_only_while_windows_has_it() {
+        let mut st = state();
+        let found = |st: &State| results(st, "hiber").iter().any(|h| matches!(h.act, Act::Session(Session::Hibernate)));
+        assert!(!found(&st));
+        st.can_hibernate = true;
+        assert!(found(&st));
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {
@@ -665,7 +775,7 @@ mod tests {
                 }
             }
         }
-        let mut all: Vec<String> = PAGES.iter().map(|p| p.0.to_string()).collect();
+        let mut all: Vec<String> = PAGES.iter().flat_map(|p| [p.0, p.1]).filter(|t| !t.is_empty()).map(String::from).collect();
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
         all.retain(|t| !t.contains("\").skip"));
         assert!(all.len() > 300);
@@ -684,7 +794,8 @@ mod tests {
         st.net.bluetooth = Some(false);
         st.mode = Some(smooth_platform::power::Mode::Balanced);
         st.timer = Some(Timer { total: 60, ends: std::time::Instant::now(), paused: None, focus: false });
-        st.notes = vec![smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None }];
+        st.notes =
+            vec![smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None }];
         st.code = Some(Code { digits: "123456".into(), from: "Messages".into(), copied: false, until: std::time::Instant::now() });
         st
     }
@@ -769,7 +880,7 @@ mod tests {
     fn a_slash_is_not_a_search_of_anything_else() {
         let mut st = marked(&[("Weather and music", "https://weather.example/music")]);
         add(&mut st, &["Music Weather"]);
-        let file = file_hit(&st, &file("music.txt"));
+        let file = file_hit(&file("music.txt"));
         for q in ["/", "/mu", "/music", "/weather tomorrow", "/nothing like it", "/usr/bin"] {
             let v = refresh(&st, q, std::slice::from_ref(&file));
             assert!(v.iter().all(|h| !matches!(h.act, Act::Url(_) | Act::Launch(_))), "{q}");
@@ -789,116 +900,17 @@ mod tests {
         assert_eq!(titles(&st, "settings").iter().filter(|t| *t == "Settings").count(), 1, "not twice");
     }
     #[test]
-    fn a_word_is_learned_but_never_what_followed_it() {
-        let st = busy();
-        for q in ["/todo buy milk", "/add dentist 3pm", "/vol 40", "/timer 10", "/dnd"] {
-            assert_eq!(key(&results(&st, q)[0]), None, "{q}");
-        }
-        for (q, k) in [("/c secret words", "/clipboard"), ("/w", "/weather"), ("/mus", "/music")] {
-            assert_eq!(key(&results(&st, q)[0]).as_deref(), Some(k), "{q}");
-        }
-    }
-    #[test]
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
     }
     fn add(st: &mut State, names: &[&str]) {
         st.apps.extend(names.iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }));
     }
-    /// Look for something and open the result with this name, as often as it says.
-    fn open(st: &mut State, q: &str, title: &str, times: usize) {
-        let h = results(st, q).into_iter().find(|h| h.title == title).unwrap();
-        (0..times).for_each(|_| assert!(learn(st, &h), "{title}"));
-    }
     fn titles(st: &State, q: &str) -> Vec<String> {
         results(st, q).into_iter().map(|h| h.title).collect()
     }
-    #[test]
-    fn what_was_opened_comes_first_among_similar_ones() {
-        let mut st = state();
-        assert_eq!(titles(&st, "not")[..2], ["Notion", "Notepad"]);
-        open(&mut st, "notep", "Notepad", 1);
-        assert_eq!(titles(&st, "not")[..2], ["Notepad", "Notion"]);
-        open(&mut st, "notion", "Notion", 3);
-        assert_eq!(titles(&st, "not")[..2], ["Notion", "Notepad"]);
-        // Months later it is as if nothing had happened.
-        open(&mut st, "notep", "Notepad", 9);
-        st.now += 400 * 86400;
-        assert_eq!(titles(&st, "not")[..2], ["Notion", "Notepad"]);
-    }
-    #[test]
-    fn a_habit_never_beats_a_better_match() {
-        let mut st = state();
-        add(&mut st, &["Steam Support Center", "Terminal Studio", "Sort Team Emails At Midnight", "Outlook", "Look"]);
-        for (q, title) in [("steam", "Steam Support Center"), ("steam", "Sort Team Emails At Midnight"), ("look", "Outlook"), ("stu", "Terminal Studio")] {
-            open(&mut st, q, title, 1000);
-        }
-        // Being open counts too.
-        st.tasks = vec![smooth_core::tasks::Task { id: "steam support center".into(), windows: vec![1], pinned: false }];
-        assert_eq!(titles(&st, "steam")[..3], ["Steam", "Steam Support Center", "Sort Team Emails At Midnight"]);
-        assert_eq!(titles(&st, "look")[..2], ["Look", "Outlook"]);
-        add(&mut st, &["Stuff"]);
-        assert_eq!(titles(&st, "stu")[..2], ["Stuff", "Terminal Studio"]);
-        assert_eq!(titles(&st, "2+2")[0], "4");
-    }
-    #[test]
-    fn without_learning_nothing_is_counted_and_nothing_moves() {
-        let mut st = state();
-        open(&mut st, "notep", "Notepad", 5);
-        st.cfg.search.learn = false;
-        assert_eq!(titles(&st, "not")[..2], ["Notion", "Notepad"]);
-        let (h, before) = (results(&st, "notion").remove(0), st.habits.clone());
-        assert!(!learn(&mut st, &h) && st.habits == before);
-        assert_eq!(file_hit(&st, &file("a.txt")).score, 60);
-        // What was learned is still there afterwards.
-        st.cfg.search.learn = true;
-        assert_eq!(titles(&st, "not")[0], "Notepad");
-    }
-    #[test]
-    fn what_was_typed_is_never_remembered() {
-        let mut st = state();
-        st.wins = vec![smooth_platform::wins::Win { hwnd: 1, title: "Harbour plans".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1 }];
-        for (q, kind) in [("yt lofi", "Web"), ("rust-lang.org", "Web"), ("harbour", "Web"), ("harbour", "Open window"), ("2+2*3", "Result"), ("timer 10", "Command"), ("shut", "Command")] {
-            let h = results(&st, q).into_iter().find(|h| h.kind == kind).unwrap();
-            assert_eq!(key(&h), None, "{q}: {}", h.title);
-            assert!(!learn(&mut st, &h) && st.habits.is_empty());
-        }
-        for (q, k) in [
-            ("notep", "notepad"),
-            // A word of Smooth comes before the page of Windows with the same name.
-            ("wallpaper", "/wallpaper"),
-            ("date and time", "ms-settings:dateandtime"),
-            ("windows security", "windowsdefender:"),
-            ("screenshot", "ms-screenclip:"),
-            ("clipboard", "Clips"),
-            ("focus", "Focus"),
-            ("colour picker", "ColorPicker"),
-        ] {
-            assert_eq!(key(&results(&st, q)[0]).as_deref(), Some(k));
-        }
-        assert_eq!(key(&file_hit(&st, &file("a.txt"))).as_deref(), Some(r"C:\a.txt"));
-        // Neither a command nor what `kill` ends: one is typed, the other should not come closer to Enter.
-        st.programs = vec![Program { exe: r"C:\B\Browser.exe".into(), ids: vec![(8, 1)] }];
-        for q in ["> dir", "kill browser"] {
-            assert_eq!(key(&results(&st, q)[0]), None, "{q}");
-        }
-    }
     fn file(name: &str) -> smooth_platform::files::Hit {
         smooth_platform::files::Hit { name: name.into(), path: format!(r"C:\{name}"), folder: false }
-    }
-    #[test]
-    fn a_habit_counts_once_for_a_file() {
-        let mut st = state();
-        let h = file_hit(&st, &file("notes.txt"));
-        (0..3).for_each(|_| assert!(learn(&mut st, &h)));
-        assert_eq!((h.score, file_hit(&st, &file("notes.txt")).score, file_hit(&st, &file("nothing.txt")).score), (60, 90, 60));
-        let mut v = results(&st, "notep");
-        v.push(file_hit(&st, &file("notes.txt")));
-        for _ in 0..3 {
-            v = refresh(&st, "notep", &v);
-            assert_eq!(v.iter().filter(|h| h.title == "notes.txt").map(|h| h.score).collect::<Vec<_>>(), [90]);
-        }
-        assert_eq!(v[0].title, "Notepad");
     }
     #[test]
     fn a_search_with_a_filter_is_about_files() {
@@ -910,7 +922,7 @@ mod tests {
         // Not finished yet: the words find what they find without it.
         assert!(titles(&st, "notep ext:").contains(&"Notepad".into()));
         assert_eq!(titles(&st, "size:"), ["size:"]);
-        let file = file_hit(&st, &smooth_platform::files::Hit { name: "a.pdf".into(), path: r"C:\a.pdf".into(), folder: false });
+        let file = file_hit(&smooth_platform::files::Hit { name: "a.pdf".into(), path: r"C:\a.pdf".into(), folder: false });
         assert_eq!(refresh(&st, "ext:pdf", &[file])[0].title, "a.pdf");
         st.cfg.search.files = false;
         assert!(titles(&st, "notep ext:pdf").contains(&"Notepad".into()));
@@ -967,7 +979,7 @@ mod tests {
     fn files_stay_in_the_order_they_came_in() {
         let mut st = state();
         add(&mut st, &["Report Viewer"]);
-        let mut v: Vec<Hit> = ["report.pdf", "an old report.pdf", "r.pdf"].map(|n| file_hit(&st, &file(n))).into();
+        let mut v: Vec<Hit> = ["report.pdf", "an old report.pdf", "r.pdf"].map(|n| file_hit(&file(n))).into();
         v.extend(results(&st, "report"));
         sort(&mut v);
         let names: Vec<_> = v.iter().map(|h| h.title.as_str()).collect();
@@ -977,7 +989,7 @@ mod tests {
     fn refresh_drops_uninstalled_apps_and_keeps_files() {
         let mut st = state();
         let mut prev = results(&st, "notep");
-        prev.push(file_hit(&st, &smooth_platform::files::Hit { name: "notes.txt".into(), path: r"C:\notes.txt".into(), folder: false }));
+        prev.push(file_hit(&smooth_platform::files::Hit { name: "notes.txt".into(), path: r"C:\notes.txt".into(), folder: false }));
         st.apps.retain(|a| a.id != "notepad");
         let after = refresh(&st, "notep", &prev);
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));

@@ -7,7 +7,7 @@ use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::bluetooth::DeviceKind;
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Backing, Config, Island, Layout};
+use smooth_core::config::{Agents, AppsAs, AtRest, Backing, Config, Engine, Island, Layout, StartButton, StartSize};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [12h] [en|pl|ru|…] [scale=1.5] [scroll=300] [set=status.seconds=true] [wall=picture.jpg] [accent=#rrggbb]`
+/// `what out.png [light] [12h] [en|pl|ru|…] [scale=1.5] [screen=1366x768] [scroll=300] [set=status.seconds=true] [wall=picture.jpg] [accent=#rrggbb]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -40,6 +40,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let screen = val("screen").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920.0, 1080.0));
         crate::icons::LIGHT.store(has("light"), std::sync::atomic::Ordering::Relaxed);
         let scroll: f32 = val("scroll").and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
@@ -79,11 +80,16 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
+        // The pill is as wide as before somebody pointed at it.
+        if let Some(k) = st.keys.take() {
+            let ctx = Ctx { apps: 0, monitor: k.monitor, w: 1920.0, h: 1080.0 };
+            st.keys = Some(Keys { width: views::bar::size(&st, &gfx.shared, ctx, Island::Pill).0, ..k });
+        }
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale, scroll)?;
+            let (w, h, px) = paint(&gfx, &st, &list, screen, scale, scroll)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -98,11 +104,28 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// Words made up for the picture.
+fn sing(st: &mut State) {
+    let words = ["Lamps along the harbour", "Swaying in the rain", "", "Somebody is humming", "Waiting for a train", "All the windows glowing", "Someone waves goodbye"];
+    st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line { at: 70.0 + 6.0 * i as f64, text: w.to_string() }).collect());
+    st.cfg.pill.lyrics = true;
+    if let Some(t) = &mut st.track {
+        t.position = 89.0;
+    }
+}
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().chain(Page::SEARCH).find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-squares" => {
+            st.cfg.bar.start_button = StartButton::Squares;
+            return Some(vec![]);
+        }
+        "bar-no-start" => {
+            st.cfg.bar.start_button = StartButton::Hidden;
+            return Some(vec![]);
+        }
         "bar-strip" | "bar-windows-strip" => {
             pick(st, name.strip_suffix("-strip")?);
             st.cfg.bar.backing = Backing::Always;
@@ -123,7 +146,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.arrange(Layout::Windows);
             return Some(vec![]);
         }
-        "home" => What::Home,
+        // The whole bar while nothing goes on and the pill is not there.
+        "bar-quiet" => {
+            quiet(st);
+            st.cfg.pill.at_rest = AtRest::Nothing;
+            return Some(vec![]);
+        }
+        "home" | "player" => {
+            st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
+            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
+            if name == "player" {
+                What::Player
+            } else {
+                What::Home
+            }
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -134,6 +171,50 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-small" => {
+            st.cfg.search.start_size = StartSize::Small;
+            What::Start
+        }
+        "start-large" => {
+            (st.cfg.search.start_size, st.cfg.search.pinned) = (StartSize::Large, false);
+            // The one Windows shows for somebody without a picture.
+            st.user_picture = Some(r"C:\ProgramData\Microsoft\User Account Pictures\user-192.png".into());
+            What::Start
+        }
+        "start-list" => {
+            (st.cfg.search.apps_as, st.cfg.search.folders, st.cfg.search.recent) = (AppsAs::List, true, false);
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+            }
+            st.open_folders.insert("Accessories".into());
+            What::Start
+        }
+        "start-folders" | "start-folder" | "start-rename" => {
+            use smooth_core::start::Tile;
+            let mut pins = st.start_pins();
+            let app = |i: usize| Tile::App(st.taskbar_pins[i].clone());
+            pins.group(&app(2), &app(1), tr("Apps"));
+            pins.group(&app(3), &Tile::Folder(1), tr("Apps"));
+            st.cfg.bar.start_pins = Some(pins);
+            if name != "start-folders" {
+                st.start_folder = Some(1);
+            }
+            if name == "start-rename" {
+                let mut field = TextBox::new(tr("Apps"));
+                field.select_all();
+                st.field = Some(Field::FolderName);
+                st.drafts.insert(Field::FolderName, field);
+            }
+            What::Start
+        }
+        "start-new-folder" | "start-insert" => {
+            use smooth_core::start::{Drag, Tile, Zone};
+            let mut d = Drag::new(&st.start_pins(), None, &Tile::App(st.taskbar_pins[3].clone()))?;
+            d.aim(Some(if name == "start-new-folder" { Zone::Over(1) } else { Zone::Between(1) }), false);
+            d.arm();
+            st.pin_drag = Some(d);
+            What::Start
+        }
         "launcher" => {
             st.field = Some(Field::Search);
             What::Launcher
@@ -309,9 +390,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Vpn)
         }
         "sound" => What::Quick(Quick::Sound),
+        "player-lyrics" => {
+            sing(st);
+            st.tab = Tab::Lyrics;
+            What::Player
+        }
+        "lyrics" => {
+            sing(st);
+            st.tab = Tab::Lyrics;
+            What::Home
+        }
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-engine" => What::Menu(Menu::Engine),
+        "search-settings" => {
+            (st.cfg.search.engine, st.cfg.search.apps_as) = (Engine::Own, AppsAs::List);
+            What::Settings(Page::Search)
+        }
+        "menu-system" => What::Menu(Menu::System),
+        "menu-letters" => What::Menu(Menu::Letters),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-screens" => What::Menu(Menu::Screens),
@@ -319,6 +417,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-bar" => What::Menu(Menu::Bar),
         "menu-date" => What::Menu(Menu::Date),
         "menu-keyboard" => What::Menu(Menu::Keyboard),
+        "menu-rest" => What::Menu(Menu::AtRest),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
         "tip-status" => What::Tip(views::bar::status(st).join(" · ")),
@@ -326,6 +425,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
+            Some(("settings", "pill")) => {
+                (st.cfg.pill.at_rest, st.cfg.pill.words) = (AtRest::Words, "Back at two".into());
+                st.bright = Some(70);
+                let player = |key, app: &str| os::media::Player { key, app: app.into(), playing: true, can_play_pause: true, can_prev: true, can_next: true };
+                st.players = vec![player(1, "MSEdge"), player(2, "Spotify.exe")];
+                st.cfg.pill.quiet = vec!["MSEdge".into()];
+                st.drafts.insert(Field::Words, TextBox::new("Back at two"));
+                st.drafts.insert(Field::Find, TextBox::new(tr("Pill")));
+                What::Settings(Page::Islands)
+            }
             Some(("settings", p)) => {
                 // `settings-bar-screen`: for one screen alone.
                 let one = p.strip_suffix("-screen");
@@ -334,17 +443,50 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
-                if mode != "music" {
+                if !mode.starts_with("music") {
                     st.track = None;
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "download" => {
+                        let note = os::notify::Note { title: "win.ini".into(), body: format!("{} · 2.4 MB", tr("Downloaded")), aumid: String::new(), face: None, source: None, ..st.notes[0].clone() };
+                        st.toast = Some(Toast { note, until: soon, to: To::File(r"C:\Windows\win.ini".into()) })
+                    }
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
+                    "music-line" => st.cfg.pill.progress = true,
+                    "music-lyrics" => sing(st),
+                    "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-long" => {
+                        st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
+                    "music-short" => {
+                        st.events.clear();
+                        st.own.clear();
+                        st.agents = None;
+                        let t = st.track.as_mut()?;
+                        (t.title, t.artist, t.playing, t.can_prev) = ("Lights".into(), "Quiet".into(), false, false);
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: true });
+                    }
                     "volume" => st.volume_until = Some(soon),
                     "keyboard" => st.keyboard_until = Some(soon),
+                    "caps" => st.hint = Some(Hint { glyph: g::KEYBOARD, what: "Caps Lock".into(), how: tr("On"), until: soon }),
+                    "output" => st.hint = Some(Hint { glyph: g::HEADPHONES, what: "Headphones (WH-900)".into(), how: "", until: soon }),
+                    "light" => st.light = Some((0.7, soon)),
+                    "greeting" | "date" | "weather" | "words" | "dot" => {
+                        quiet(st);
+                        st.cfg.pill.words = "Back at two".into();
+                        st.cfg.pill.at_rest = match mode {
+                            "date" => AtRest::Date,
+                            "weather" => AtRest::Weather,
+                            "words" => AtRest::Words,
+                            "dot" => AtRest::Dot,
+                            _ => AtRest::Greeting,
+                        };
+                    }
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
@@ -394,6 +536,12 @@ pub(crate) fn bare(st: &mut State) {
     st.stash = Default::default();
     st.cfg.weather.town = None;
     st.cfg.feeds.github.clear();
+}
+/// Nothing is going on.
+fn quiet(st: &mut State) {
+    (st.track, st.code, st.agents) = (None, None, None);
+    st.events.clear();
+    st.own.clear();
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -583,6 +731,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         if let Some((r, t, s)) = &out.marquee {
             p.text(t, *r, *s);
         }
+        if let Some((r, t, s)) = &out.verse {
+            p.text(t, *r, *s);
+        }
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
@@ -594,6 +745,15 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
             p.inner(rect(r.x, r.y - scroll.min(h - r.h).max(0.0), r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
+                if let Some(d) = st.pin_drag.as_ref().filter(|d| d.folder.is_some() == matches!(w, What::StartFolder(_))) {
+                    for (i, tile) in d.tiles.iter().enumerate() {
+                        if i != d.from {
+                            if let Some(&r) = ui.out.pin_cells.get(d.position(i)) {
+                                views::start::paint_tile(&ui, r, tile, d.preview(i));
+                            }
+                        }
+                    }
+                }
                 let o = ui.out;
                 if let Some((r, q)) = o.ring {
                     p.stroke(r, q, 2.0, st.pal.accent);
@@ -612,11 +772,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: screen.0, h: screen.1 };
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (screen.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)
@@ -650,6 +810,15 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, scroll: f32) -> R
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r, scroll);
+                if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
+                    let sheet = What::StartFolder(f.id);
+                    let (w, h) = views::start::folder_size(st, ctx);
+                    let folder = r.center(w, h);
+                    let radius = views::radius(&sheet, h);
+                    p.fill(folder, radius, st.pal.tint.0.alpha(1.0));
+                    glass(p, st, folder, radius);
+                    view(p, st, ctx, &sheet, folder, scroll);
+                }
             }
         }
     })?;
@@ -707,6 +876,8 @@ pub(crate) fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> Sta
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
     st.taskbar_pins = ids[..5].to_vec();
+    let jump = |label: &str| smooth_core::jumps::Jump { label: label.into(), ..Default::default() };
+    st.jumps = vec![smooth_core::jumps::Group { title: "Recent Folders".into(), jumps: ["Letters", "Recipes", "garden-planner [SSH: greenhouse]"].map(jump).to_vec() }];
     st.tasks = ids
         .iter()
         .enumerate()
@@ -754,7 +925,8 @@ pub(crate) fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> Sta
         can_next: true,
         can_prev: true,
         can_seek: true,
-        sources: 2,
+        source: Some(1),
+        sources: 3,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
     let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };

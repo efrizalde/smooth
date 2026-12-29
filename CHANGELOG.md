@@ -53,6 +53,38 @@ Not released yet. This is what is in so far; more is on its way.
 - Batteries of Bluetooth devices: levels for headphones, mice, keyboards and controllers in the quick settings, and, if you like, up to
   three small rings next to the clock that turn orange and red when a battery runs low.
 - Airplane mode has its own symbol in the bar.
+- The glow at the edge of the screen that shows when you call a hidden bar with the mouse can be switched off.
+- Choose what the pill shows while nothing is going on: a greeting, the date, the weather, words of your own, only a dot, or nothing at all.
+  With nothing it leaves the bar and comes back when there is something to say.
+- The brightness keys of a laptop show in the pill, like the volume, and the Windows bubble stays away.
+- The pill can show Caps Lock, Num Lock and another sound output for a moment (Settings → Islands, off by default).
+- Point at the music in the pill and it offers previous, pause and next. Can be switched off (Settings → Islands).
+- Choose whether the pill shows music at all, and leave out single players, such as the browser. Such a player also makes way for another
+  one that plays.
+- The pill can show how far the song is, with a thin line (Settings → Islands, off by default).
+- The music card in Home has the volume of the player, and a dot for each player, so that you can go straight to the right one.
+- A click on the song in Home brings the browser window forward in which it plays.
+- The words of the song in the pill, line by line, and all of them in Home, where a click jumps to a line. They come from lrclib.net, which
+  gets title and artist, so this is off until you switch it on (Settings → Islands).
+- A click on the music can open just the player, a small panel with its volume, instead of all of Home (Settings → Islands, off by default).
+- A finished download waits in the pill: click to open it, show it in its folder or drag it away. Programs are only shown in their folder
+  (Settings → Notifications, off by default).
+- Drag the pinned apps of Start into the order you like. Drop one on another and they become a folder, which you can name, open and take
+  apart again. Ctrl with an arrow moves one from the keyboard, and the menu of an app makes folders too.
+- All apps can be shown as a list with letters, if you like with the folders of the Windows menu. "A–Z" takes you to a letter, in the list
+  and among the tiles.
+- Choose where Start opens: out of the pill, at its button, or in the middle of the screen. It comes in three sizes, and pinned apps, recent
+  files and all apps can each be left out.
+- Win+X, or a right click on the Start button, opens a menu with the tools of Windows, a terminal, and shutting down.
+- "Take over" in the settings brings the pins of the Windows Start menu into Start, once.
+- More search engines for the web, and any other one by its address.
+- If the program Everything is running, it can find the files, on all disks (off until you switch it on).
+- The Start button can show four squares or a picture of your own, or not be there at all.
+- A right click on an app on the bar lists what the app offers itself, such as recent folders.
+- Count with days in the search: "today + 90" or "24.12. - today".
+- Buttons for your documents, downloads and pictures beside the power button of Start (off).
+- An app you never use can be hidden from Start. The search still finds it.
+- If you prefer them, the Start menu of Windows and its search can stay in use while Smooth does the rest (off).
 
 ### Better
 
@@ -95,6 +127,17 @@ Not released yet. This is what is in so far; more is on its way.
 - The symbols next to the clock say what they mean when the pointer rests on them: the name of the network, the volume, the time the battery
   lasts.
 - The search in the settings says in which section a result is.
+- With floating panels switched off, the panels of the islands grow out of them, too.
+- Win+E and the folders in Smooth open with the file manager you use, if it has registered itself for folders.
+- A right click on another app goes straight to its menu, without a click to close the first one.
+- The highlight glides over the gaps between two rows instead of going out and coming back.
+- The pill keeps its width while it shows the volume, so the islands beside it stay where they are.
+- Dragging the brightness of an external monitor is quicker.
+- Start shows the picture of your account.
+- The search also finds the services of Windows, the Run window and "Show desktop".
+- What you pin to the Windows taskbar shows up on the bar at once.
+- In a menu, typing a letter goes to the next entry that begins with it.
+- The program file is smaller than that of 0.6, although there is a lot more in it.
 
 ### Fixed
 
@@ -142,6 +185,16 @@ Not released yet. This is what is in so far; more is on its way.
 - Wi-Fi networks with other than plain English letters in their name can be joined.
 - The switches for Wi-Fi and Bluetooth no longer jump back for a moment after a click.
 - Headphones count as connected only when sound can reach them.
+- The glass of the bar no longer flashes when something opens above it.
+- Windows' question whether a program may make changes comes to the front, instead of waiting behind other windows.
+- Smooth starts with Windows again after its file was moved.
+- White tray icons turn dark on light glass, so that they can be seen.
+- When the picture you chose as the icon of an app is gone, the app has its own icon again, and shortcuts to programs without an icon show
+  that of their window.
+- The sound after changing the volume plays at the new volume, and not at all while the sound is off.
+- Events in calendars that write the time with a small "z" are at the right hour.
+- The bars beside the music also dance on headphones and sound cards with many channels.
+- A date typed into the search is no longer taken for a sum.
 
 ## 0.6.0
 

@@ -351,7 +351,10 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
 /// The same, started in another folder than its own.
 pub fn run_in(target: &str, args: &str, dir: &str, admin: bool) -> bool {
     unsafe {
-        let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        // Asked without a window of ours in front, Windows takes it for something in the background, and its question
+        // waits minimized on the taskbar that is out of sight.
+        let owner = admin.then(|| GetForegroundWindow()).filter(|w| crate::wins::pid(*w) == GetCurrentProcessId());
+        let r = ShellExecuteW(owner, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
     }
 }
@@ -377,6 +380,16 @@ pub fn explorer() -> String {
     let mut b = [0u16; 260];
     unsafe { GetSystemWindowsDirectoryW(Some(&mut b)) };
     format!("{}\\explorer.exe", text(&b))
+}
+/// What Win+E opens: Explorer, or the folder of the user where another program has put itself in charge of folders.
+pub fn files() -> String {
+    let taken = |class: &str| reg_text(HKEY_CLASSES_ROOT, &format!(r"{class}\shell\open\command"), "").is_some_and(|c| !by_explorer(&c));
+    let home = std::env::var("USERPROFILE").ok().filter(|p| Path::new(p).is_dir());
+    home.filter(|_| taken("Folder") || taken("Directory")).unwrap_or_else(explorer)
+}
+fn by_explorer(command: &str) -> bool {
+    let program = smooth_core::removal::split(command, |p| Path::new(p).is_file()).0.to_lowercase();
+    program.is_empty() || program.rsplit(['\\', '/']).next() == Some("explorer.exe")
 }
 /// The full path of a program the user has installed, if it is in one of the folders for that.
 pub fn on_path(name: &str) -> Option<PathBuf> {
@@ -410,6 +423,18 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     if let Err(e) = r {
         eprintln!("cannot start a thread: {e}");
     }
+}
+
+/// Ends the thread this runs on, here and now. What it holds stays as it is.
+pub fn end_thread() -> ! {
+    unsafe { ExitThread(0) }
+}
+/// Ends the program, here and now, without the goodbyes of the libraries: after a panic nobody knows what state they are in.
+pub fn end_process(code: u32) -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    std::process::abort()
 }
 
 pub fn process_path(pid: u32) -> Option<String> {
@@ -454,6 +479,29 @@ pub fn user_name() -> String {
         }
     }
     std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// The picture of the account, if one was ever chosen. Windows keeps it as files of several sizes.
+pub fn account_picture() -> Option<String> {
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{}", own_sid()?);
+    ["Image192", "Image208", "Image240", "Image448", "Image96"].into_iter().filter_map(|n| reg_text(HKEY_LOCAL_MACHINE, &key, n)).find(|p| Path::new(p).is_file())
+}
+/// The number of the account, the way the registry writes it.
+fn own_sid() -> Option<String> {
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut t = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
+        // As long as the longest one there can be.
+        let mut b = [0u64; 16];
+        let r = GetTokenInformation(t, TokenUser, Some(b.as_mut_ptr() as _), size_of_val(&b) as u32, &mut 0);
+        let _ = CloseHandle(t);
+        r.ok()?;
+        let sid = (*(b.as_ptr() as *const TOKEN_USER)).User.Sid;
+        let who = (*GetSidIdentifierAuthority(sid)).Value.iter().fold(0, |n, b| n << 8 | *b as u64);
+        let parts = (0..*GetSidSubAuthorityCount(sid) as u32).map(|i| *GetSidSubAuthority(sid, i));
+        Some(parts.fold(format!("S-1-{who}"), |s, p| format!("{s}-{p}")))
+    }
 }
 
 pub mod session {
@@ -561,6 +609,11 @@ mod tests {
         assert_eq!(super::read(&p), None);
     }
     #[test]
+    fn the_number_of_the_account_is_the_one_in_the_registry() {
+        let sid = super::own_sid().unwrap();
+        assert!(!super::reg_keys(super::HKEY_USERS, &sid).is_empty());
+    }
+    #[test]
     fn knows_the_language_of_windows() {
         let name = super::ui_language();
         assert!(name.len() >= 2 && name.is_ascii(), "{name}");
@@ -572,6 +625,15 @@ mod tests {
         }
         assert_eq!(super::on_path("cmd.exe").and_then(|p| p.file_name().map(|n| n.to_os_string())), Some("cmd.exe".into()));
         assert_eq!(super::on_path("no-such-program.exe"), None);
+    }
+    #[test]
+    fn folders_may_belong_to_another_program() {
+        for ours in [r"%SystemRoot%\Explorer.exe", r#""C:\Windows\explorer.exe" /root,"%1""#, "explorer.exe", ""] {
+            assert!(super::by_explorer(ours), "{ours}");
+        }
+        for other in [r#""C:\Program Files\Arke\arke.exe" "%1""#, r#"D:\Apps\arke.exe "%1""#] {
+            assert!(!super::by_explorer(other), "{other}");
+        }
     }
     #[test]
     fn sums() {

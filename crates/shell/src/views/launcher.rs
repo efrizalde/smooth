@@ -1,6 +1,6 @@
 //! Only the search, floating in the middle of the screen: a field, and below it as soon as something is typed the
 //! results, or the card of a word after a slash (`cards.rs`).
-use super::start::{hints, list, rows, ROW, ROWS};
+use super::start::{found, hints, hits, ROW, ROWS};
 use super::{cards, clips};
 use crate::state::*;
 use crate::ui::*;
@@ -99,7 +99,7 @@ pub fn draw(ui: &mut Ui) {
         let mut a = a.inset(PAD, 0.0);
         a.cut_bottom(16.0);
         if n > 0 {
-            list(ui, a.cut_top(n as f32 * ROW));
+            found(ui, a.cut_top(n as f32 * ROW));
             a.cut_top(6.0);
         }
         if *card == What::Clips {
@@ -126,7 +126,7 @@ pub fn draw(ui: &mut Ui) {
     } else {
         hints(ui, foot, &[("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("Shift + Enter", tr("Menu")), ("Esc", tr("Close"))]);
     }
-    list(ui, a);
+    found(ui, a);
 }
 
 /// Only one of the two ever scrolls: the list of words, or the card, which has a row above it at most.
@@ -134,7 +134,7 @@ pub fn body(ui: &mut Ui) {
     match &ui.st.card {
         Some(What::Clips) => clips::body(ui),
         Some(card) => cards::draw(ui, card),
-        None => rows(ui, ui.p.area()),
+        None => hits(ui, ui.p.area()),
     }
 }
 

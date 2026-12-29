@@ -157,6 +157,14 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
+    /// The same as four plain squares.
+    Squares,
+}
+impl Drawn {
+    /// Whether it is the sign of Start, which turns while that is open.
+    pub fn turns(&self) -> bool {
+        matches!(self, Drawn::Mark | Drawn::Squares)
+    }
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -164,7 +172,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
-            (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
             _ => false,
         }
     }
@@ -174,6 +182,8 @@ impl PartialEq for Drawn {
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    /// Full cells, including the spaces between shortcuts and the end of the last row.
+    pub pin_cells: Vec<Rect>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     /// The same for the list of the day.
@@ -188,6 +198,10 @@ pub struct Out {
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
+    /// A line that changes now and then, as the words of a song do: each gives way to the next.
+    pub verse: Option<(Rect, String, TextStyle)>,
+    /// What belongs in the middle of the scrolled part.
+    pub centre: Option<Rect>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
 }
@@ -347,13 +361,19 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.edit(a, f, placeholder, size);
     }
     /// The text of a field, its selection, inline IME composition and caret.
-    pub fn edit(&mut self, a: Rect, f: Field, placeholder: &str, size: f32) {
+    pub fn edit(&mut self, mut a: Rect, f: Field, placeholder: &str, size: f32) {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
         let secret = self.st.masked(f);
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(if on { t.display_text() } else { t.text.clone() });
+        // Keep the folder title centred during edits, including selection and IME text.
+        if f == Field::FolderName {
+            let label = if shown.is_empty() { placeholder } else { &shown };
+            let pad = ((a.w - self.p.measure(label, size, 400)) / 2.0).max(0.0);
+            a.cut_left(pad);
+        }
         if shown.is_empty() {
             self.text(placeholder, a, size, 400, self.c.faint);
         }
@@ -452,12 +472,16 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
-        // Four drops around a point.
-        Drawn::Mark => {
+        // Four drops around a point, or four squares.
+        Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 let s = r.h * 0.285;
                 let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
+                let (round, colour) = match d {
+                    Drawn::Squares => (0.0, c.text),
+                    _ => (s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) }),
+                };
+                p.fill(q, round, colour);
             }
         }
     }

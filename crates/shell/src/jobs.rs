@@ -1,11 +1,12 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
-use smooth_core::config::Config;
+use smooth_core::config::{Config, Tool};
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
+use smooth_core::lyrics::{self, Song};
 use smooth_core::removal::Remove;
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
@@ -40,11 +41,17 @@ pub static GITHUB: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
 pub enum Msg {
+    /// What is pinned in the Start menu of Windows, if it tells.
+    StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
+    /// Recordings of the song with that key; `None` if nobody answered.
+    Songs(String, Option<Vec<Song>>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
+    /// A key has changed the brightness, or could do no more.
+    Brightness(u8),
     Net(os::net::Net),
     /// A Bluetooth device has connected or left.
     Device,
@@ -59,6 +66,7 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
+    Downloaded(os::downloads::Download),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -102,6 +110,7 @@ pub enum Msg {
     DesktopChanged,
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    ChosenTool(Tool, String),
     /// The settings are in the file the user chose, or what went wrong.
     Kept(Result<(), String>),
     /// Settings from such a file; `None` if there are none in it.
@@ -267,13 +276,17 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
-pub fn apps(link: &Link) {
+/// `folders`: also those of the Start menu.
+pub fn apps(link: &Link, folders: bool) {
     let link = link.clone();
     let turn = APPS.fetch_add(1, SeqCst) + 1;
     thread("apps", move || {
         // Quick to read, so the bar does not wait for the list of apps to have its pins.
         link.send(Msg::Pins(os::apps::taskbar_pins()));
         let mut v = os::apps::installed();
+        if folders {
+            os::apps::sort_into_folders(&mut v);
+        }
         let games = os::apps::steam();
         fn key(a: &os::apps::App) -> (&str, &str) {
             (&a.id, &a.name)
@@ -332,6 +345,11 @@ pub fn describe(link: &Link, exe: String) {
         link.send(Msg::Name(exe, name));
     });
 }
+/// Ask Windows what is pinned in its Start menu.
+pub fn start_pins(link: &Link) {
+    let link = link.clone();
+    thread("start-pins", move || link.send(Msg::StartPins(os::apps::start_pins())));
+}
 pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
@@ -360,15 +378,18 @@ pub fn index(link: &Link) {
 pub fn forget_index() {
     thread("index", os::index::off);
 }
-/// `all`: in our own list, if there is one yet.
-pub fn files(link: &Link, query: String, all: bool) {
+/// `everything`: ask the program of that name first, if it runs. `all`: in our own list, if there is one yet.
+pub fn files(link: &Link, query: String, everything: bool, all: bool) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
         const MAX: usize = 8;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
-        if let Some(hits) = all.then(|| os::index::search(&query, 30, &current)).flatten() {
+        // It gets words only, so it is not asked for a size or a day.
+        let filters = smooth_core::query::parse(&query, Date::of(os::util::local_now())).filters();
+        let theirs = (everything && !filters).then(|| os::files::everything(&query, MAX)).flatten();
+        if let Some(hits) = theirs.or_else(|| all.then(|| os::index::search(&query, 30, &current)).flatten()) {
             if current() {
                 link.send(Msg::Files(query, hits));
             }
@@ -395,6 +416,17 @@ pub fn weather(link: &Link, t: &Town) {
     );
     let (link, turn) = (link.clone(), WEATHER.next());
     thread("weather", move || link.send(Msg::Weather(turn, os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+}
+pub fn songs(link: &Link, key: String, url: String) {
+    let link = link.clone();
+    thread("lyrics", move || {
+        let found = match os::web::get(&url) {
+            Ok(j) => Some(lyrics::songs(&j)),
+            Err(e) if os::web::missing(&e) => Some(vec![]),
+            Err(_) => None,
+        };
+        link.send(Msg::Songs(key, found))
+    });
 }
 pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.
@@ -654,7 +686,17 @@ pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();
     thread("icon", move || {
         if let Some(p) = crate::pick::picture() {
-            link.send(Msg::ChosenIcon(id, p));
+            link.send(os::image::load(&p, 16).map_or_else(|e| Msg::Kept(Err(e.message())), |_| Msg::ChosenIcon(id, p)));
+        }
+    });
+}
+
+/// Let the user choose a program that stands in for one of Windows.
+pub fn choose_tool(link: &Link, t: Tool) {
+    let link = link.clone();
+    thread("tool", move || {
+        if let Some(p) = crate::pick::program() {
+            link.send(Msg::ChosenTool(t, p));
         }
     });
 }

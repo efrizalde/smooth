@@ -63,6 +63,11 @@ choice!(
     DiskShows { Free, Activity }
 );
 choice!(
+    /// What the pill shows while nothing is going on. `Weather` is the date until there is a forecast. `Nothing`: the pill is not on
+    /// the bar until there is something to say.
+    AtRest { Greeting, Date, Weather, Words, Dot, Nothing }
+);
+choice!(
     /// When the status island names the language of the keyboard. `Auto`: when there is something to choose from.
     Shows { Auto, Always, Never }
 );
@@ -84,25 +89,50 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// How Start shows all apps: as tiles, or as a list under letters.
+    AppsAs { Grid, List }
+);
+choice!(
+    /// Where Start opens: out of the pill, in the middle of the screen, or at its button.
+    StartAt { Pill, Middle, Button }
+);
+choice!(
+    /// What the Start button looks like. `Picture`: the one chosen for it under `icons`.
+    StartButton { Smooth, Squares, Picture, Hidden }
+);
+choice!(StartSize { Small, Normal, Large });
+choice!(Engine { Google, DuckDuckGo, Bing, Brave, Qwant, Startpage, Ecosia, Kagi, Own });
 
 impl Engine {
-    pub fn url(self, q: &str) -> String {
-        let base = match self {
-            Engine::Google => "https://www.google.com/search?q=",
-            Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
-            Engine::Bing => "https://www.bing.com/search?q=",
-            Engine::Brave => "https://search.brave.com/search?q=",
-        };
-        format!("{base}{}", crate::search::encode(q))
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Engine::Google => "Google",
-            Engine::DuckDuckGo => "DuckDuckGo",
-            Engine::Bing => "Bing",
-            Engine::Brave => "Brave",
-        }
+    /// Those with an address of their own.
+    pub const KNOWN: [(Engine, &str, &str); 8] = [
+        (Engine::Google, "Google", "https://www.google.com/search?q=%s"),
+        (Engine::DuckDuckGo, "DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+        (Engine::Bing, "Bing", "https://www.bing.com/search?q=%s"),
+        (Engine::Brave, "Brave", "https://search.brave.com/search?q=%s"),
+        (Engine::Qwant, "Qwant", "https://www.qwant.com/?q=%s"),
+        (Engine::Startpage, "Startpage", "https://www.startpage.com/do/search?q=%s"),
+        (Engine::Ecosia, "Ecosia", "https://www.ecosia.org/search?q=%s"),
+        (Engine::Kagi, "Kagi", "https://kagi.com/search?q=%s"),
+    ];
+}
+
+/// The site of an address to search with, which has `%s` where the words go.
+pub fn site(address: &str) -> Option<&str> {
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://"))?;
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#'])?);
+    let plain = |s: &str| !s.contains(|c: char| c.is_whitespace() || c.is_control());
+    (!host.is_empty() && !host.contains(['%', '@']) && path.contains("%s") && plain(rest)).then(|| host.strip_prefix("www.").unwrap_or(host))
+}
+
+impl SearchCfg {
+    /// What searches the web, and its address for `q`. Without a usable address of one's own it is the first of the known ones.
+    pub fn web(&self, q: &str) -> (&str, String) {
+        let known = Engine::KNOWN.iter().find(|k| k.0 == self.engine).map(|k| (k.1, k.2));
+        let own = || site(&self.own).map(|name| (name, self.own.as_str()));
+        let (name, address) = known.or_else(own).unwrap_or((Engine::KNOWN[0].1, Engine::KNOWN[0].2));
+        (name, address.replace("%s", &crate::search::encode(q)))
     }
 }
 
@@ -210,6 +240,7 @@ pub struct Config {
     pub bar: Bar,
     pub quick: QuickCfg,
     pub status: Status,
+    pub pill: PillCfg,
     pub home: Home,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
@@ -217,6 +248,58 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub tools: Tools,
+}
+
+/// Something of Windows another program can stand in for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    TaskManager,
+    Files,
+    Settings,
+}
+/// Those programs. Empty is the one of Windows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tools {
+    pub task_manager: String,
+    pub file_manager: String,
+    /// Gets the address of the page, such as `ms-settings:display`.
+    pub settings: String,
+}
+impl Tools {
+    pub fn slot(&mut self, t: Tool) -> &mut String {
+        match t {
+            Tool::TaskManager => &mut self.task_manager,
+            Tool::Files => &mut self.file_manager,
+            Tool::Settings => &mut self.settings,
+        }
+    }
+    /// The path of the program that was chosen. "Copy as path" puts quotes around it.
+    pub fn chosen(&self, t: Tool) -> Option<&str> {
+        let p = match t {
+            Tool::TaskManager => &self.task_manager,
+            Tool::Files => &self.file_manager,
+            Tool::Settings => &self.settings,
+        };
+        Some(p.trim().trim_matches('"').trim()).filter(|p| !p.is_empty())
+    }
+}
+impl Tool {
+    /// Whose work it is to open this, and the words the program gets for it.
+    pub fn of(target: &str, folder: bool) -> Option<(Tool, String)> {
+        let low = target.to_lowercase();
+        if low.starts_with("ms-settings:") {
+            return Some((Tool::Settings, target.to_owned()));
+        }
+        match low.rsplit('\\').next() {
+            Some("taskmgr.exe") => Some((Tool::TaskManager, String::new())),
+            Some("explorer.exe") => Some((Tool::Files, String::new())),
+            // After a single backslash the quote would belong to the path, as in "D:\".
+            _ if folder => Some((Tool::Files, format!("\"{target}{}\"", if target.ends_with('\\') { "\\" } else { "" }))),
+            _ => None,
+        }
+    }
 }
 
 /// Up to 0.6 there were four sizes, and they had names.
@@ -253,6 +336,8 @@ pub struct General {
     pub clips_key: bool,
     /// Alt+Space opens Start. Off at first: it is the key for the menu of a window, and other launchers use it.
     pub alt_space: bool,
+    /// Win+S opens our search, not that of Windows.
+    pub search_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -294,6 +379,8 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// The edge lights up under the pointer that calls the bar.
+    pub edge_glow: bool,
     /// A thin line stays at the edge while the bar is hidden.
     pub line: bool,
     /// Only while the bar never hides.
@@ -306,6 +393,8 @@ pub struct Bar {
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
+    /// The menu of an app has what the app offers there: recent folders, things to do.
+    pub jumps: bool,
     /// Show a window whole while pointing at its preview.
     pub peek: bool,
     pub disk: DiskShows,
@@ -315,7 +404,9 @@ pub struct Bar {
     /// Apps whose windows are shown even if they ask to be left out.
     pub always_show: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    pub start_pins: Option<Vec<String>>,
+    /// Start follows the bar until its first edit.
+    pub start_button: StartButton,
+    pub start_pins: Option<crate::start::StartPins>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -534,6 +625,29 @@ impl Status {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct PillCfg {
+    pub at_rest: AtRest,
+    /// For `AtRest::Words`. Empty: the greeting.
+    pub words: String,
+    /// Show the brightness, and not the bubble of Windows.
+    pub brightness: bool,
+    /// Caps Lock, Num Lock and another sound output show for a moment.
+    pub changes: bool,
+    pub music: bool,
+    /// Players whose music it leaves out, by the names Windows has for them.
+    pub quiet: Vec<String>,
+    /// Keys for the music while it is pointed at.
+    pub keys: bool,
+    /// A line that shows how far the song is.
+    pub progress: bool,
+    /// A click on the music opens the player alone, not all of Home.
+    pub player: bool,
+    /// The words of the song, line by line. They come from the internet.
+    pub lyrics: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct QuickCfg {
     /// Those that are shown, in their order.
     #[serde(deserialize_with = "known")]
@@ -589,14 +703,30 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub engine: Engine,
+    /// The address of a search of one's own, with `%s` in it.
+    pub own: String,
     pub files: bool,
     /// Look for them in a list of our own, which has every folder of every disk, and not only what Windows indexes.
     pub whole_disks: bool,
     /// What browsers keep; nobody reads it unless this is on.
     pub bookmarks: bool,
+    /// Ask the program Everything for them while it is running.
+    pub everything: bool,
+    /// The Windows key and the button open the Start menu of Windows.
+    pub windows_start: bool,
+    pub start_at: StartAt,
+    pub start_size: StartSize,
+    pub pinned: bool,
     pub recent: bool,
+    /// Buttons for the user's own folders at the bottom of Start.
+    pub places: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    pub apps_as: AppsAs,
+    /// The list has the folders of the Start menu of Windows.
+    pub folders: bool,
+    /// App ids that are not among them; the search still finds those.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -609,6 +739,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// So do files that were downloaded.
+    pub downloads: bool,
     pub muted: Vec<String>,
 }
 
@@ -665,6 +797,7 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             alt_space: false,
+            search_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -701,6 +834,7 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
+            edge_glow: true,
             line: false,
             reserve_space: true,
             distance: 8.0,
@@ -709,12 +843,14 @@ impl Default for Bar {
             magnify: true,
             middle_click_closes: false,
             labels: true,
+            jumps: true,
             peek: false,
             disk: DiskShows::Free,
             pins: None,
             hidden_apps: vec![],
             always_show: vec![],
             icons: BTreeMap::new(),
+            start_button: StartButton::Smooth,
             start_pins: None,
             tray_pins: vec![],
         }
@@ -731,6 +867,11 @@ impl Default for Status {
         Self { seconds: false, date: DateShows::Day, two_lines: false, hidden: vec![], battery_percent: Percentage::Always, devices: false, keyboard: Shows::Auto, keyboard_pill: true }
     }
 }
+impl Default for PillCfg {
+    fn default() -> Self {
+        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+    }
+}
 impl Default for Home {
     fn default() -> Self {
         Self { media: true, new_songs: false, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
@@ -743,12 +884,29 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, whole_disks: true, bookmarks: false, recent: true, all_apps: true }
+        Self {
+            engine: Engine::Google,
+            own: String::new(),
+            files: true,
+            whole_disks: true,
+            bookmarks: false,
+            everything: false,
+            windows_start: false,
+            start_at: StartAt::Pill,
+            start_size: StartSize::Normal,
+            pinned: true,
+            recent: true,
+            places: false,
+            all_apps: true,
+            apps_as: AppsAs::Grid,
+            folders: false,
+            hidden: vec![],
+        }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, downloads: false, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -812,6 +970,7 @@ impl Config {
             bar: section(&t, "bar"),
             quick: section(&t, "quick"),
             status: section(&t, "status"),
+            pill: section(&t, "pill"),
             home: section(&t, "home"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
@@ -819,6 +978,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            tools: section(&t, "tools"),
         };
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
@@ -841,6 +1001,9 @@ impl Config {
         self.bar.repair();
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
+        if let Some(pins) = &mut self.bar.start_pins {
+            pins.repair();
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -916,6 +1079,28 @@ mod tests {
         assert_eq!(q.tiles, [Sound, Network, Quiet, Cast]);
     }
     #[test]
+    fn a_program_stands_in_for_one_of_windows() {
+        let all = [Tool::TaskManager, Tool::Files, Tool::Settings];
+        assert!(all.iter().all(|t| Config::default().tools.chosen(*t).is_none()));
+        let mut c = Config::parse("[tools]\ntask_manager = ' \"C:\\Tools\\Tasks.exe\" '\nfile_manager = '\"\"'\nsettings = 5");
+        assert_eq!(all.map(|t| c.tools.chosen(t)), [Some(r"C:\Tools\Tasks.exe"), None, None]);
+        *c.tools.slot(Tool::Settings) = r"D:\Set.exe".into();
+        assert_eq!(c.tools.chosen(Tool::Settings), Some(r"D:\Set.exe"));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn knows_what_a_program_can_stand_in_for() {
+        let of = |t, folder| Tool::of(t, folder).unzip();
+        assert_eq!(of("ms-settings:display", false), (Some(Tool::Settings), Some("ms-settings:display".into())));
+        assert_eq!(of(r"C:\Windows\System32\Taskmgr.exe", false), (Some(Tool::TaskManager), Some(String::new())));
+        assert_eq!(of(r"C:\Windows\explorer.exe", false), (Some(Tool::Files), Some(String::new())));
+        assert_eq!(of(r"C:\My things", true).1.as_deref(), Some(r#""C:\My things""#));
+        assert_eq!(of(r"D:\", true).1.as_deref(), Some(r#""D:\\""#));
+        for other in ["https://example.org/explorer.exe?", "ms-settings-connectabledevices:devicediscovery", r"C:\a.txt", "ms-gamebar:"] {
+            assert_eq!(Tool::of(other, false), None, "{other}");
+        }
+    }
+    #[test]
     fn one_thing_is_changed_and_the_rest_stays() {
         let c = Config::default().with("status.date = \"full\"").unwrap();
         assert_eq!(c.status, Status { date: DateShows::Full, ..Default::default() });
@@ -972,6 +1157,14 @@ mod tests {
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn the_pill_greets_unless_told_otherwise() {
+        assert_eq!(Config::parse("[pill]\nat_rest = \"fireworks\"").pill.at_rest, AtRest::Greeting);
+        let mut c = Config::default();
+        (c.pill.at_rest, c.pill.words) = (AtRest::Words, "Back at two".into());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
@@ -1160,6 +1353,17 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn the_web_is_searched_with_what_was_chosen() {
+        assert_eq!(SearchCfg::default().web("a b"), ("Google", "https://www.google.com/search?q=a%20b".into()));
+        let own = |address: &str| SearchCfg { engine: Engine::Own, own: address.into(), ..Default::default() };
+        assert_eq!(own("https://www.find.example/s?q=%s&l=en").web("50%s"), ("find.example", "https://www.find.example/s?q=50%25s&l=en".into()));
+        for wrong in ["", "find.example/?q=%s", "https://find.example/", "https://%s/", "javascript:alert('%s')", "file:///c:/%s", "https://find.example/? %s", "https://me@find.example/?%s"] {
+            assert_eq!(own(wrong).web("x").0, "Google", "{wrong}");
+        }
+        assert!(Engine::KNOWN.iter().all(|k| site(k.2).is_some()));
+        assert_eq!(Engine::KNOWN.len() + 1, Engine::ALL.len());
     }
     #[test]
     fn values_are_clamped() {

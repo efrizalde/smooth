@@ -37,8 +37,13 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
+    // A panel that grows out of the pill brings it back while it is open.
+    if st.pill_away() && grown.is_none_or(|g| g.0 != Island::Pill) {
+        items.retain(|i| i.kind != Island::Pill);
+    }
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
+    let owner = grown.map(|(i, _)| i);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - margin * 2.0 - others);
@@ -49,7 +54,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first. What only is to be
         // clicked goes after all that is to be read.
         let rank = |i: Island| (!matches!(i, Island::Tray | Island::ShowDesktop), from_pill(i));
-        let Some(out) = items.iter().map(|i| i.kind).filter(|i| !i.fixed()).max_by_key(|i| rank(*i)) else { break };
+        // Keep the island showing an open panel even if its button would no longer fit.
+        let Some(out) = items.iter().map(|i| i.kind).filter(|i| !i.fixed() && Some(*i) != owner).max_by_key(|i| rank(*i)) else { break };
         items.retain(|i| i.kind != out);
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
@@ -94,14 +100,18 @@ fn inset(st: &State) -> f32 {
 pub fn room(st: &State, ctx: Ctx) -> f32 {
     ctx.h - if st.cfg.bar.floating_panels { inset(st) + MARGIN } else { 24.0 }
 }
-/// What a panel belongs to: opening one closes the one before, which can move its island.
+/// The same island expands in place or anchors the floating widget.
+pub fn widget_owner(what: &What) -> Option<Island> {
+    match what {
+        What::Weather => Some(Island::Status),
+        // More apps belongs to the overflow button. Keep the app icons available.
+        What::Widget(i) if *i != Island::Apps => Some(*i),
+        _ => None,
+    }
+}
+/// Opening one panel closes the one before, which can move its island.
 pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
-    let island = match what {
-        What::Weather => Island::Status,
-        // The rest of the apps opens at its button, not at the island.
-        What::Widget(i) if *i != Island::Apps => *i,
-        _ => return from,
-    };
+    let Some(island) = widget_owner(what) else { return from };
     places.iter().find(|p| p.0 == island).map_or(from, |p| p.1)
 }
 
@@ -219,6 +229,36 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn the_pill_can_rest_in_other_ways() {
+        use smooth_core::config::AtRest;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let width = |st: &State| bar::size(st, &sh, ctx, Island::Pill).0;
+        let greeting = width(&st);
+        // Without words of one's own it still greets, and long ones end somewhere.
+        st.cfg.pill.at_rest = AtRest::Words;
+        assert_eq!(width(&st), greeting);
+        st.cfg.pill.words = "Hi".into();
+        assert!(width(&st) < greeting);
+        st.cfg.pill.words = "word ".repeat(200);
+        assert!(width(&st) < 400.0);
+        // Until there is a forecast, the date.
+        st.cfg.pill.at_rest = AtRest::Date;
+        let date = width(&st);
+        st.cfg.pill.at_rest = AtRest::Weather;
+        assert_eq!(width(&st), date);
+        st.cfg.pill.at_rest = AtRest::Dot;
+        assert_eq!(width(&st), bar::PILL_H);
+
+        st.cfg.pill.at_rest = AtRest::Nothing;
+        let mut shown = |st: &State, grown| islands(st, &sh, &mut ctx, grown).iter().any(|i| i.0 == Island::Pill);
+        assert!(!shown(&st, None));
+        assert!(!shown(&st, Some((Island::Status, (384.0, 500.0)))));
+        assert!(shown(&st, Some((Island::Pill, (456.0, 700.0)))));
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert!(shown(&st, None));
     }
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
@@ -403,6 +443,24 @@ mod tests {
             }
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
+        }
+    }
+    #[test]
+    fn an_open_widget_survives_a_tighter_bar() {
+        let sh = shared();
+        for i in [Island::Cpu, Island::Ai, Island::Wallpaper] {
+            let (mut ctx, mut st) = screen(1920.0, 1080.0);
+            st.cfg.bar.order = vec![Island::Apps, Island::Pill, i, Island::Status];
+            let row = islands(&st, &sh, &mut ctx, None);
+            // Just too narrow for the button at rest.
+            let margin = st.cfg.bar.distance;
+            ctx.w = row.last().unwrap().1.right() - row[0].1.x + 2.0 * margin - 1.0;
+            assert!(no_room(&st, &sh, ctx).contains(&i));
+            let size = crate::views::widgets::size(&st, ctx, &What::Widget(i));
+            let open = islands(&st, &sh, &mut ctx, Some((i, size)));
+            let panel = open.iter().find(|p| p.0 == i).unwrap().1;
+            assert_eq!((panel.w, panel.h), size);
+            assert!(panel.x >= margin && panel.right() <= ctx.w - margin);
         }
     }
     #[test]

@@ -1,4 +1,7 @@
-//! Finding files through the index Windows already keeps. Nothing is indexed here.
+//! Finding files through an index that is there already: the one of Windows, or of the program Everything. Our own is in `index.rs`.
+mod everything;
+pub use everything::search as everything;
+
 use crate::util;
 use smooth_core::date::{minutes, Date, DAY};
 use smooth_core::query::{self, Query};
@@ -53,21 +56,25 @@ pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
 }
 
 /// What programs keep for themselves, and shortcuts to apps, which are found as apps.
+const OF_NO_USE: [&str; 5] = [r"\appdata\", r"\start menu\", r"\node_modules\", r"\.git\", r"\__pycache__\"];
 fn of_use(path: &str) -> bool {
-    const NOT: [&str; 5] = [r"\appdata\", r"\start menu\", r"\node_modules\", r"\.git\", r"\__pycache__\"];
     let path = path.to_ascii_lowercase();
-    !path.is_empty() && !NOT.iter().any(|p| path.contains(p))
+    !path.is_empty() && !OF_NO_USE.iter().any(|p| path.contains(p))
 }
 
 pub(crate) fn home() -> Option<String> {
     std::env::var("USERPROFILE").ok().filter(|h| !h.is_empty())
+}
+/// What was typed, without the signs that mean something in a question.
+fn words(query: &str) -> impl Iterator<Item = String> + '_ {
+    query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':', '\0'], "")).filter(|w| !w.is_empty())
 }
 fn names(query: &str) -> Option<String> {
     asked(&query::parse(query, Date::of(util::local_now())), &util::to_utc)
 }
 /// The question to the index: every word somewhere in the name, and all the filters. A backslash would take the quote after it along.
 fn asked(q: &Query, to_utc: &dyn Fn(i64) -> i64) -> Option<String> {
-    let words = q.words.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':', '\\'], "")).filter(|w| !w.is_empty());
+    let words = words(&q.words).map(|w| w.replace('\\', "")).filter(|w| !w.is_empty());
     let mut all: Vec<String> = words.map(|w| format!("System.FileName:~=\"{w}\"")).collect();
     if !q.exts.is_empty() {
         all.push(format!("({})", q.exts.iter().map(|e| format!("System.FileExtension:=\".{e}\"")).collect::<Vec<_>>().join(" OR ")));

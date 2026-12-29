@@ -1,15 +1,17 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::{launcher, topic};
 use crate::win;
 use smooth_core::command::Shell;
+use smooth_core::config::{Tool, Tools};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
+use smooth_core::start::{StartPins, Tile};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{feeds, quickadd, Rect};
@@ -25,6 +27,18 @@ pub struct At {
     pub from: Rect,
     pub x: f32,
     pub y: f32,
+}
+
+/// Open an address, a file or a program, or what stands in for it. Takes a while, so call it on its own thread.
+pub fn launch(tools: &Tools, target: &str) {
+    if let Some((t, words)) = Tool::of(target, std::path::Path::new(target).is_dir()) {
+        // One that is gone leaves the work to Windows again.
+        if let Some(p) = tools.chosen(t).filter(|p| std::path::Path::new(p).is_file()) {
+            util::run(p, &words, false);
+            return;
+        }
+    }
+    util::open(target);
 }
 
 /// Whether an entry of a menu is done at once, without a window or a panel that would want the keyboard.
@@ -52,6 +66,12 @@ impl App {
     fn switch(&mut self, c: net::Cmd) {
         self.switched += 1;
         let _ = self.to.net.send(c);
+    }
+    pub fn run_dialog(&mut self) {
+        self.close(false);
+        util::thread("run", || {
+            taskbar::run_dialog();
+        });
     }
     pub fn show_desktop(&mut self) {
         self.close(false);
@@ -97,11 +117,15 @@ impl App {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
+            Act::Toggle(What::Start) if self.st.cfg.search.windows_start => {
+                self.close(false);
+                taskbar::open_start();
+            }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -110,10 +134,29 @@ impl App {
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
 
             Act::App(id) => self.app(&id, at.monitor),
+            Act::Seek(to) => {
+                if let Some(t) = self.st.track.as_mut().filter(|t| t.can_seek) {
+                    (t.position, t.at) = (to, Instant::now());
+                    let _ = self.to.media.send(media::Cmd::Seek(to));
+                    self.dirty |= topic::MEDIA;
+                }
+            }
+            Act::Playing(id) => {
+                let own: Vec<(isize, &str)> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| (w.hwnd, w.title.as_str())).collect();
+                let song = self.st.track.as_ref().map_or("", |t| &t.title);
+                self.bring(&id, smooth_core::tasks::playing(song, &own, self.st.active));
+            }
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
             Act::Run(shell, command, admin) => self.command(shell, command, admin),
+            Act::Jump(exe, args) => {
+                self.expect();
+                self.close(false);
+                util::thread("launch", move || {
+                    util::run(&exe, &args, false);
+                });
+            }
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
@@ -128,13 +171,33 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st).to_vec();
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
-                }
-                self.set(|c| c.bar.start_pins = Some(v));
+                self.arrange(|p| p.set_pin(&id, on));
             }
+            Act::StartTile(Tile::App(id)) => self.launch(id, false),
+            Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
+            Act::EditFolder(id) => {
+                self.show_folder(Some(id));
+                let Some(f) = self.st.start_folder() else { return };
+                let mut name = TextBox::new(&f.name);
+                name.select_all();
+                self.st.drafts.insert(Field::FolderName, name);
+                self.set_field(Some(Field::FolderName));
+            }
+            Act::TakePins => jobs::start_pins(&self.link),
+            Act::AppFolder(name) => {
+                if !self.st.open_folders.remove(&name) {
+                    self.st.open_folders.insert(name);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::Letter(l) => self.go_to_letter(at.monitor, l, false),
+            Act::Ungroup(id) => self.arrange(|p| p.ungroup(id)),
+            Act::Group(app, with) => self.arrange(|p| {
+                p.group(&Tile::App(app), &with, tr("New folder"));
+            }),
+            Act::MoveOut(id, app) => self.arrange(|p| {
+                p.move_out(id, &app);
+            }),
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -204,6 +267,9 @@ impl App {
                     // Do not wait for the player to answer.
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                        if let Some(k) = &mut self.st.keys {
+                            k.hold = true;
+                        }
                         self.dirty |= topic::MEDIA;
                     }
                 }
@@ -230,6 +296,9 @@ impl App {
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;
+                if self.screen(at.monitor).is_some_and(|s| crate::views::crowded_out(&self.st, s.ctx)) {
+                    self.st.month = false;
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::Only(key) => {
@@ -466,7 +535,6 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -516,22 +584,38 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::RunDialog => self.run_dialog(),
+            Act::Terminal(admin) => {
+                self.expect();
+                self.close(false);
+                util::thread("terminal", move || {
+                    // Where Windows has no terminal of its own, there is PowerShell.
+                    let own = std::env::var("LOCALAPPDATA").map(|d| d + r"\Microsoft\WindowsApps\wt.exe").ok().filter(|p| std::fs::symlink_metadata(p).is_ok());
+                    util::run(&own.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe")), "", admin);
+                });
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
                 let shot = u.starts_with("ms-screenclip:");
+                let tools = self.st.cfg.tools.clone();
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
-                    util::open(&u);
+                    launch(&tools, &u);
                 });
             }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                let tools = self.st.cfg.tools.clone();
+                // How to select a file is different in every program, so another one shows the folder.
+                util::thread("open", move || match std::path::Path::new(&p).parent().and_then(|d| d.to_str()) {
+                    Some(d) if tools.chosen(Tool::Files).is_some() => launch(&tools, d),
+                    _ => util::reveal(&p),
+                });
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
@@ -556,6 +640,10 @@ impl App {
                 if let Err(e) = crate::install::begin() {
                     self.say(tr("That did not work"), &e.message());
                 }
+            }
+            Act::ChooseTool(t) => {
+                self.close(false);
+                jobs::choose_tool(&self.link, t);
             }
             Act::KeepSettings => {
                 self.close(false);
@@ -652,7 +740,10 @@ impl App {
     pub fn show(&mut self, id: &str) {
         // On whatever screen it is.
         let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
-        let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
+        self.bring(id, smooth_core::tasks::to_show(&all, self.st.active));
+    }
+    fn bring(&mut self, id: &str, window: Option<isize>) {
+        let Some(w) = window else {
             return self.launch(id.to_string(), false);
         };
         self.close(false);
@@ -758,6 +849,24 @@ impl App {
         self.dirty |= topic::AGENDA;
     }
 
+    /// Change what is pinned in Start. From the first change on it has pins of its own.
+    pub fn arrange(&mut self, f: impl FnOnce(&mut StartPins)) {
+        let mut pins = self.st.start_pins();
+        f(&mut pins);
+        self.set(|c| c.bar.start_pins = Some(pins));
+        if self.st.start_folder.is_some() && self.st.start_folder().is_none() {
+            self.show_folder(None);
+        }
+    }
+    pub fn show_folder(&mut self, id: Option<u32>) {
+        self.show_focus(None);
+        self.set_field(id.is_none().then_some(Field::Search));
+        self.st.start_folder = id;
+        self.shown.tip = None;
+        self.cancel(Tick::Tip);
+        self.dirty |= topic::VIEW;
+    }
+
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
         let text = self.st.draft(f).trim().to_string();
@@ -767,6 +876,7 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -842,7 +952,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Words | Field::Font | Field::Engine | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -850,8 +960,18 @@ impl App {
         let Some(f) = self.st.field else { return };
         let t = self.st.draft(f).trim().to_string();
         match f {
+            Field::FolderName => {
+                if let Some(id) = self.st.start_folder().map(|f| f.id) {
+                    self.arrange(|p| p.rename(id, &t));
+                }
+            }
             Field::Name => self.set(|c| c.general.name = t),
+            Field::Words => self.set(|c| c.pill.words = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Engine => {
+                let own = if t.is_empty() || t.contains("://") { t } else { format!("https://{t}") };
+                self.set(|c| c.search.own = own)
+            }
             Field::Github => {
                 let name = feeds::github_user(&t).to_string();
                 self.set(|c| c.feeds.github = name)

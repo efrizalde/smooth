@@ -59,7 +59,9 @@ const PAGES: &[(&str, &str, &str, char)] = &[
     ("Taskbar", "", "ms-settings:taskbar", g::APPS),
     ("About this PC", "computer name, Windows version, system information", "ms-settings:about", g::INFO),
     ("Device Manager", "drivers", "devmgmt.msc", g::CPU),
+    ("Computer Management", "", "compmgmt.msc", g::SCREEN),
     ("Disk Management", "partitions, drive letters", "diskmgmt.msc", g::DISK),
+    ("Services", "", "services.msc", g::SETTINGS),
     ("Windows features", "turn Windows features on or off", "OptionalFeatures.exe", g::ADD),
     ("Event Viewer", "", "eventvwr.msc", g::TODO),
     ("Task Scheduler", "", "taskschd.msc", g::TIMER),
@@ -70,6 +72,13 @@ const PAGES: &[(&str, &str, &str, char)] = &[
     ("Power options", "power plan", "shell:::{025A5937-A6BE-4686-A844-36FE4BEC8B6D}", g::BOLT),
     ("Credential Manager", "saved passwords", "shell:::{1206F5F1-0569-412C-8FEC-3204630DFB70}", g::KEY),
 ];
+
+/// One of them by its name, if this Windows has it.
+pub fn tool(name: &str) -> Option<(char, &'static str, Act)> {
+    let (name, _, to, glyph) = PAGES.iter().find(|p| p.0 == name)?;
+    let to = if to.contains(':') { to.to_string() } else { Some(smooth_platform::util::system(to)).filter(|p| std::path::Path::new(p).exists())? };
+    Some((*glyph, tr(name), Act::Url(to)))
+}
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
@@ -110,9 +119,9 @@ fn app_actions(st: &State, id: &str, app: Option<&App>) -> [Vec<(char, &'static 
         run.push((g::SETTINGS, tr("App settings"), Act::Url(format!("ms-settings:appsfeatures-app?{family}"))));
     }
     let mut v = vec![];
-    let start = crate::views::start::pinned(st).iter().any(|p| p == id);
-    v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     let bar = st.pins().iter().any(|p| p == id);
+    let start = st.cfg.bar.start_pins.as_ref().map_or(bar, |pins| pins.contains(id));
+    v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
     let gone = match app.map_or(&Remove::No, |a| &a.remove) {
         Remove::No => vec![],
@@ -218,8 +227,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let whole = query.chars().count() < TextBox::MOST;
         return if whole { commands(st, c) } else { vec![] };
     }
-    let e = st.cfg.search.engine;
-    let web = hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40);
+    let (name, url) = st.cfg.search.web(q);
+    let web = hit(q, &tr("Search with {}").replace("{}", name), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 40);
     let asked = query::parse(q, st.today());
     // Only files have a size or an extension, so nothing else can be meant.
     if st.cfg.search.files && asked.filters() {
@@ -228,7 +237,15 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let named = asked.words.as_str();
     let mut v = vec![web];
     let comma = smooth_platform::util::decimal_comma();
-    if let Some(x) = calc::eval(q, comma, smooth_platform::util::thousand_points()) {
+    // `2027-02-01 - 2026-12-24` would also be a calculation.
+    let days = quickadd::sum(q, smooth_core::date::Date::of(st.now));
+    if let Some(sum) = days {
+        let (title, sub, copy) = match sum {
+            quickadd::Sum::Day(d) => (smooth_core::i18n::capital(&smooth_core::i18n::long_date(d)), d.key(), d.key()),
+            quickadd::Sum::Days(n) => (smooth_core::i18n::plural(n, "day", "days"), q.to_string(), n.to_string()),
+        };
+        v.push(hit(&title, &sub, IconRef::Glyph(g::CALENDAR), tr("Result"), Act::Copy(copy), 1000));
+    } else if let Some(x) = calc::eval(q, comma, smooth_platform::util::thousand_points()) {
         let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
@@ -256,7 +273,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, a, s + known + habit(&a.id)));
         }
     }
-    let commands: [(&'static str, char, Act); 14] = [
+    let commands: [(&'static str, char, Act); 16] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -270,6 +287,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url(smooth_platform::util::system("taskmgr.exe"))),
+        ("Run", g::WINDOW, Act::RunDialog),
+        ("Show desktop", g::HIDE, Act::ShowDesktop),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands.clone() {
@@ -702,6 +721,26 @@ mod tests {
         assert!(matches!(&hits(&st)[..], [Hit { act: Act::Launch(_), .. }]));
     }
     #[test]
+    fn what_win_x_offers_is_found_by_its_name() {
+        let st = state();
+        for name in [
+            "Installed apps",
+            "Power options",
+            "Event Viewer",
+            "About this PC",
+            "Device Manager",
+            "Network connections",
+            "Disk Management",
+            "Computer Management",
+            "Services",
+            "Task Manager",
+            "Run",
+            "Show desktop",
+        ] {
+            assert_eq!(results(&st, name)[0].title, name);
+        }
+    }
+    #[test]
     fn hibernate_is_found_only_while_windows_has_it() {
         let mut st = state();
         let found = |st: &State| results(st, "hiber").iter().any(|h| matches!(h.act, Act::Session(Session::Hibernate)));
@@ -715,9 +754,18 @@ mod tests {
         st.results = results(&st, "notep");
         let can = |st: &State, on: bool| st.results[0].more.iter().any(|m| matches!(&m.2, Act::StartPin(id, x) if id == "notepad" && *x == on));
         assert!(can(&st, true) && !can(&st, false));
-        st.cfg.bar.start_pins = Some(vec!["notepad".into()]);
+        st.cfg.bar.start_pins = Some(smooth_core::start::StartPins::from_bar(&["notepad".into()]));
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
+        let pins = st.cfg.bar.start_pins.as_mut().unwrap();
+        use smooth_core::start::Tile;
+        pins.set_pin("notion", true);
+        pins.group(&Tile::App("notepad".into()), &Tile::App("notion".into()), "Tools");
+        pins_changed(&mut st);
+        assert!(can(&st, false) && !can(&st, true));
+        st.cfg.bar.start_pins.as_mut().unwrap().set_pin("notepad", false);
+        pins_changed(&mut st);
+        assert!(can(&st, true) && !can(&st, false));
         assert!(st.results.iter().filter(|h| !matches!(h.act, Act::Launch(_))).all(|h| h.more.is_empty()));
     }
     #[test]
@@ -813,6 +861,7 @@ mod tests {
             can_prev: false,
             can_seek: false,
             sources: 1,
+            source: None,
         }
     }
     /// What Enter on the first result would do, and the word the search goes back to.

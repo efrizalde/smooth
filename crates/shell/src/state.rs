@@ -4,15 +4,18 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::bookmarks::Bookmark;
 use smooth_core::color::{Color, Palette};
 use smooth_core::command::Shell;
-use smooth_core::config::{Agents, AppsOn, Config, DateShows, Hide, Island};
+use smooth_core::config::{Agents, AppsOn, AtRest, Config, DateShows, Hide, Island, Tool};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::habits::Habits;
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
+use smooth_core::jumps::Group;
+use smooth_core::lyrics::{self, Line};
 use smooth_core::release::{Release, Version};
 use smooth_core::slash::Word;
+use smooth_core::start::{Folder, StartPins, Tile};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::{Aside, Task};
@@ -30,9 +33,12 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// The music card of Home on its own.
+    Player,
     Start,
     /// Only the search, in the middle of the screen.
     Launcher,
+    StartFolder(u32),
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -87,12 +93,17 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    StartFolder(u32),
+    /// The letters all apps begin with.
+    Letters,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     /// Asks first: what is not saved is lost.
     End(os::stats::Program),
     File(String),
     Bar,
+    /// The tools of Windows, as under Win+X.
+    System,
     Power,
     /// The languages to choose from.
     Language,
@@ -102,6 +113,10 @@ pub enum Menu {
     Date,
     /// The layouts of the keyboard to choose from.
     Keyboard,
+    /// What the pill can show at rest.
+    AtRest,
+    /// What the web is searched with.
+    Engine,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -150,11 +165,14 @@ pub enum Tab {
     Stash,
     Todo,
     Notes,
+    /// The words of the song.
+    Lyrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    FolderName,
     Todo,
     Agenda,
     Timer,
@@ -165,7 +183,11 @@ pub enum Field {
     /// A file or address with limits.
     Limits,
     Name,
+    /// What the pill says at rest.
+    Words,
     Font,
+    /// The address of a search engine of one's own.
+    Engine,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -214,15 +236,33 @@ pub enum Act {
     Toggle(What),
     Close,
     App(String),
+    /// Go to that second of the song.
+    Seek(f64),
+    /// The window of that app with the song that plays.
+    Playing(String),
     Windows(String),
     Launch(String),
     Admin(String),
     /// A command typed into search, in this shell; `true` as administrator.
     Run(Shell, String, bool),
+    /// Something the app itself offers in its menu: a program and what it is given.
+    Jump(String, String),
     NewWindow(String),
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    StartTile(Tile),
+    EditFolder(u32),
+    Ungroup(u32),
+    /// Put an app into a folder, or into a new one together with another.
+    Group(String, Tile),
+    /// Take over what is pinned in the Start menu of Windows.
+    TakePins,
+    /// Open or close a folder in the list of all apps.
+    AppFolder(String),
+    /// Go to a letter in all apps.
+    Letter(char),
+    MoveOut(u32, String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -311,6 +351,9 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     ScreenDay(i64),
+    RunDialog,
+    /// As administrator?
+    Terminal(bool),
     Url(String),
     Reveal(String),
     Copy(String),
@@ -320,6 +363,7 @@ pub enum Act {
     /// Copy this program to the user's programs and go on from there.
     Install,
     /// Write the settings into a file of the user's choice, or take them from one.
+    ChooseTool(Tool),
     KeepSettings,
     LoadSettings,
     Claude(Claude),
@@ -377,6 +421,8 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    /// A file that was downloaded.
+    File(String),
     Update,
 }
 
@@ -426,6 +472,28 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// The pill of one screen is pointed at while it shows music, and has keys for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Keys {
+    pub monitor: isize,
+    /// How wide it was. It stays that way, or the keys would run away from the pointer with the next song.
+    pub width: f32,
+    /// Paused with them: the music stays, whatever else there is to show, so that it can go on.
+    pub hold: bool,
+}
+
+/// Something small that has just changed: a sign, what it is, and how it is now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hint {
+    pub glyph: char,
+    pub what: String,
+    pub how: &'static str,
+    pub until: Instant,
+}
+
+/// How long paused music stays in the pill, where one can go on with it.
+const SILENCE: Duration = Duration::from_secs(300);
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -434,6 +502,9 @@ pub enum Pill {
     Volume,
     /// The language the keyboard has changed to.
     Keyboard,
+    Light,
+    /// Something small that has just changed.
+    Hint,
     Toast,
     Shot,
     Code,
@@ -453,6 +524,8 @@ pub struct State {
     /// Local time in seconds.
     pub now: i64,
     pub user: String,
+    /// The file of the picture of the account.
+    pub user_picture: Option<String>,
 
     pub apps: Vec<os::apps::App>,
     pub wins: Vec<os::wins::Win>,
@@ -464,6 +537,8 @@ pub struct State {
     pub active: isize,
     pub attention: HashSet<isize>,
     pub tasks: Vec<Task>,
+    /// What the app whose menu is open offers in it.
+    pub jumps: Vec<Group>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -472,6 +547,8 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    /// Since when it has been silent.
+    pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -509,6 +586,14 @@ pub struct State {
     pub volume_until: Option<Instant>,
     /// A new song, or one that was stopped or went on, is shown until then.
     pub song_until: Option<Instant>,
+    /// The words of the song that plays. None of them can be known, too; `None` means nobody has said yet.
+    pub lyrics: Option<Arc<[Line]>>,
+    /// The brightness, 0–1, after its keys were pressed, and until when the pill shows it.
+    pub light: Option<(f32, Instant)>,
+    pub hint: Option<Hint>,
+    pub keys: Option<Keys>,
+    /// How bright the panel is in percent, if Windows tells.
+    pub bright: Option<u8>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -542,6 +627,10 @@ pub struct State {
     pub results: Vec<Hit>,
     /// What the search in the middle of the screen shows below its field.
     pub card: Option<What>,
+    pub start_folder: Option<u32>,
+    /// The folders that are open in the list of all apps.
+    pub open_folders: std::collections::BTreeSet<String>,
+    pub pin_drag: Option<smooth_core::start::Drag>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -618,6 +707,7 @@ impl State {
             accent,
             now,
             user: String::new(),
+            user_picture: None,
             apps: vec![],
             wins: vec![],
             owner: Default::default(),
@@ -627,12 +717,14 @@ impl State {
             attention: Default::default(),
             agents: None,
             tasks: vec![],
+            jumps: vec![],
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            silent: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -661,6 +753,11 @@ impl State {
             shot: None,
             volume_until: None,
             song_until: None,
+            lyrics: None,
+            light: None,
+            hint: None,
+            keys: None,
+            bright: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -687,6 +784,9 @@ impl State {
             field: None,
             results: vec![],
             card: None,
+            start_folder: None,
+            open_folders: Default::default(),
+            pin_drag: None,
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -764,9 +864,9 @@ impl State {
             }
         }
     }
-    /// The picture for an app: the one chosen for it, or its own.
+    /// The picture for an app: the one chosen for it, or its own as long as that one is not there.
     pub fn app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
-        self.icon(self.cfg.bar.icons.get(id).map_or(id, |p| p))
+        self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id))
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
@@ -797,6 +897,12 @@ impl State {
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
+    }
+    pub fn start_pins(&self) -> StartPins {
+        self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(self.pins()))
+    }
+    pub fn start_folder(&self) -> Option<&Folder> {
+        self.cfg.bar.start_pins.as_ref()?.folder(self.start_folder?)
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
@@ -847,32 +953,58 @@ impl State {
             own
         }
     }
+    /// Of the small things that change the pill says only the last one.
+    pub fn hush(&mut self) {
+        (self.volume_until, self.light, self.hint, self.keyboard_until) = (None, None, None, None);
+    }
+    /// The music, if the pill is to show it.
+    pub fn music(&self) -> Option<&os::media::Track> {
+        self.track.as_ref().filter(|t| self.heard(t))
+    }
+    fn heard(&self, t: &os::media::Track) -> bool {
+        self.cfg.pill.music && !self.cfg.pill.quiet.contains(&t.app)
+    }
+    /// The number of the line that is being sung.
+    pub fn line(&self) -> Option<usize> {
+        lyrics::line_at(self.lyrics.as_ref()?, self.music()?.now())
+    }
     pub fn pill(&self) -> Pill {
+        let now = Instant::now();
+        if self.volume_until.is_some_and(|t| t > now) {
+            Pill::Volume
+        } else if self.light.is_some_and(|l| l.1 > now) {
+            Pill::Light
+        } else if self.keyboard_until.is_some_and(|t| t > now) && self.keyboard.layout().is_some() {
+            Pill::Keyboard
+        } else if self.hint.as_ref().is_some_and(|h| h.until > now) {
+            Pill::Hint
+        } else {
+            self.pill_below()
+        }
+    }
+    /// What it shows when that moment is over.
+    pub fn pill_below(&self) -> Pill {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
-            Pill::Volume
-        } else if self.keyboard_until.is_some_and(|t| t > now) && self.keyboard.layout().is_some() {
-            Pill::Keyboard
-        } else if shot.is_some() && shot > toast {
+        if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot
         } else if toast.is_some() {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
-        } else if self.track.is_some() && self.song_until.is_some_and(|t| t > now) {
+        } else if self.music().is_some() && self.song_until.is_some_and(|t| t > now) {
             Pill::Media
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.music().is_some_and(|t| t.playing || self.keys.is_some_and(|k| k.hold)) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
+        } else if self.music().is_some() && self.gives_way().is_none_or(|t| t > now) {
             Pill::Media
         } else {
             Pill::Idle
@@ -887,12 +1019,20 @@ impl State {
     }
     /// How long the pill shows what has become of the music, if that is news.
     pub fn song_news(&self, next: Option<&os::media::Track>) -> Option<Duration> {
-        let (was, is) = (self.track.as_ref()?, next.filter(|_| self.cfg.home.new_songs)?);
+        let (was, is) = (self.track.as_ref()?, next.filter(|t| self.cfg.home.new_songs && self.heard(t))?);
         if (&was.title, &was.artist, &was.app) != (&is.title, &is.artist, &is.app) {
             is.playing.then_some(Duration::from_millis(2500))
         } else {
             (was.playing != is.playing).then_some(Duration::from_millis(1500))
         }
+    }
+    /// When silent music leaves the pill to what the user has chosen to see there. The greeting has always waited for its end.
+    pub fn gives_way(&self) -> Option<Instant> {
+        self.silent.filter(|_| self.cfg.pill.at_rest != AtRest::Greeting).map(|t| t + SILENCE)
+    }
+    /// Whether the pill stays off the bar, as it has nothing to say.
+    pub fn pill_away(&self) -> bool {
+        self.cfg.pill.at_rest == AtRest::Nothing && self.pill() == Pill::Idle
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
@@ -956,12 +1096,25 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     fn with(apps: Vec<os::apps::App>) -> State {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.apps = apps;
         st
+    }
+    #[test]
+    fn an_app_keeps_its_own_icon_until_the_chosen_one_is_there() {
+        let mut st = with(vec![]);
+        st.cfg.bar.icons.insert("app".into(), "chosen.png".into());
+        let (own, chosen) = (Bitmap::new(1, 1, vec![0; 4]), Bitmap::new(1, 1, vec![255; 4]));
+        st.icons.borrow_mut().insert("app".into(), Some(own.clone()));
+        assert!(Rc::ptr_eq(&st.app_icon("app").unwrap(), &own));
+        assert!(st.wanted.borrow().contains("chosen.png"));
+        for (file, seen) in [(None, &own), (Some(chosen.clone()), &chosen)] {
+            st.icons.borrow_mut().insert("chosen.png".into(), file);
+            assert!(Rc::ptr_eq(&st.app_icon("app").unwrap(), seen));
+        }
     }
     #[test]
     fn a_program_is_not_taken_for_an_app_without_one() {
@@ -1060,19 +1213,21 @@ mod tests {
         st.notes.clear();
         assert_eq!(st.note(1), None);
     }
-    fn track(app: &str, playing: bool) -> os::media::Track {
+    pub fn track(app: &str, playing: bool) -> os::media::Track {
+        let (title, artist) = ("Northern Lights".into(), "The Quiet Hours".into());
         os::media::Track {
             app: app.into(),
-            title: "Song".into(),
-            artist: String::new(),
+            title,
+            artist,
             cover: None,
             playing,
             position: 0.0,
-            duration: 0.0,
+            duration: 200.0,
             at: Instant::now(),
             can_next: true,
             can_prev: true,
             can_seek: true,
+            source: Some(0),
             sources: 1,
         }
     }
@@ -1100,10 +1255,52 @@ mod tests {
         st.cfg.home.new_songs = true;
         assert!(st.song_news(Some(&b)).is_some() && st.song_news(Some(&song("One", false))).is_some());
         assert!(st.song_news(Some(&a)).is_none() && st.song_news(None).is_none());
+        st.cfg.pill.quiet = vec!["a".into()];
+        assert!(st.song_news(Some(&b)).is_none(), "the pill leaves this player out");
+        st.cfg.pill.quiet.clear();
         st.timer = Some(Timer { ends: Instant::now(), total: 60, paused: None, focus: false });
         assert!(st.pill() == Pill::Timer);
         st.song_until = Some(Instant::now() + Duration::from_secs(9));
         assert!(st.pill() == Pill::Media);
+    }
+    #[test]
+    fn music_that_is_left_out_is_not_in_the_pill() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.track = Some(track("video", true));
+        assert_eq!(st.pill(), Pill::Media);
+        st.cfg.pill.quiet = vec!["video".into()];
+        assert_eq!(st.pill(), Pill::Idle);
+        st.track = Some(track("songs", false));
+        assert_eq!(st.pill(), Pill::Media);
+        st.cfg.pill.music = false;
+        assert_eq!(st.pill(), Pill::Idle);
+    }
+    #[test]
+    fn music_paused_in_the_pill_stays_there() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.track = Some(track("player", false));
+        st.events = vec![Event { title: "Dentist".into(), place: String::new(), start: st.now + 600, end: st.now + 1200, all_day: false }];
+        assert!(matches!(st.pill(), Pill::Next(..)));
+        st.keys = Some(Keys { monitor: 1, width: 200.0, hold: true });
+        assert_eq!(st.pill(), Pill::Media);
+        st.track = None;
+        assert!(matches!(st.pill(), Pill::Next(..)));
+    }
+    #[test]
+    fn silent_music_gives_way_to_what_was_chosen() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.track = Some(track("player", false));
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
+        st.silent = ago(400);
+        assert_eq!(st.pill(), Pill::Media);
+        st.cfg.pill.at_rest = AtRest::Nothing;
+        assert!(st.pill_away());
+        st.silent = ago(20);
+        assert_eq!((st.pill(), st.pill_away()), (Pill::Media, false));
+        st.track = None;
+        assert!(st.pill_away());
+        st.volume_until = Some(Instant::now() + Duration::from_secs(60));
+        assert!(!st.pill_away());
     }
     #[test]
     fn a_holiday_lasts_all_day() {

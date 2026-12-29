@@ -72,6 +72,7 @@ pub mod g {
     pub const PERSON: char = '\u{E77B}';
     pub const BRUSH: char = '\u{E771}';
     pub const APPS: char = '\u{E71D}';
+    pub const TASK_VIEW: char = '\u{E7C4}';
     pub const BAR: char = '\u{E90E}';
     pub const ISLANDS: char = '\u{F246}';
     pub const INFO: char = '\u{E946}';
@@ -97,6 +98,7 @@ pub mod g {
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    pub const QR: char = '\u{ED14}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -146,9 +148,53 @@ pub struct Sprite {
     pub key: String,
     pub r: Rect,
     pub draw: Drawn,
+    /// On its upper right corner.
+    pub badge: Option<Badge>,
     /// Grows when the pointer comes near.
     pub magnify: bool,
 }
+/// What an app wants to say on its icon.
+#[derive(Clone)]
+pub enum Badge {
+    /// Painted by the program.
+    Picture(Rc<Bitmap>),
+    /// To be painted by us; empty for a plain dot.
+    Number(String),
+}
+impl PartialEq for Badge {
+    fn eq(&self, o: &Self) -> bool {
+        match (self, o) {
+            (Badge::Picture(a), Badge::Picture(b)) => Rc::ptr_eq(a, b),
+            (Badge::Number(a), Badge::Number(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl Badge {
+    /// Where it goes on an icon: over the upper right corner and a little beyond, large enough to read a number, small
+    /// enough to leave the icon recognisable.
+    pub fn place(&self, icon: Rect) -> Rect {
+        let n = (icon.w * 0.62).round();
+        let (w, h) = match self {
+            Badge::Number(t) if t.is_empty() => (n * 0.65, n * 0.65),
+            Badge::Number(t) => (n * [1.0, 1.0, 1.25, 1.6][t.len().min(3)], n),
+            Badge::Picture(_) => (n, n),
+        };
+        rect((icon.right() + icon.w * 0.2 - w).round(), (icon.y - icon.w * 0.16).round(), w.round(), h.round())
+    }
+    pub fn draw(&self, p: &Painter, r: Rect) {
+        match self {
+            Badge::Picture(b) => p.image_fit(b, r, 1.0),
+            Badge::Number(t) => {
+                p.fill(r, r.h / 2.0, BADGE);
+                p.text(t, r, Ui::style(r.h * 0.68, 700, Color::WHITE, Align::Center));
+            }
+        }
+    }
+}
+/// The red that programs use for theirs, dark enough for white letters.
+const BADGE: Color = smooth_core::color::rgb(0xd92d3a);
+
 #[derive(Clone)]
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
@@ -254,7 +300,25 @@ impl<'a, 'p> Ui<'a, 'p> {
         h
     }
     pub fn card(&self, r: Rect) {
-        self.p.fill(r, 16.0, self.c.card);
+        self.plate(r, 16.0, self.c.card);
+    }
+    /// A shape with a faint fill: a card, a field, a key.
+    pub fn plate(&self, r: Rect, radius: f32, col: Color) {
+        plate(self.p, &self.c, r, radius, col);
+    }
+    /// The same for the one that is on.
+    pub fn chosen(&self, r: Rect, radius: f32, strength: f32) {
+        match self.c.edge {
+            Some(_) => self.p.stroke(r.inset(1.0, 1.0), radius - 1.0, 2.0, self.c.accent),
+            None => self.p.fill(r, radius, self.c.accent.alpha(strength)),
+        }
+    }
+    /// The same in the colour of a song, fading to the right.
+    pub fn wash(&self, r: Rect, radius: f32, tint: Color, to: f32) {
+        match self.c.edge {
+            Some(_) => self.plate(r, radius, self.c.card),
+            None => self.p.fill_gradient(r, radius, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(to))], true),
+        }
     }
     /// Make an area clickable.
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {
@@ -276,7 +340,10 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
         self.p.icon(glyph, r, 15.0, self.c.dim);
-        self.spot(r, label, r.h / 2.0, act)
+        let s = self.spot(r, label, r.h / 2.0, act);
+        // Without words on it, it says them when pointed at.
+        s.tip = Some(label.into());
+        s
     }
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
         let (bg, fg) = match kind {
@@ -285,7 +352,11 @@ impl<'a, 'p> Ui<'a, 'p> {
             Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
         };
         let q = (r.h / 2.0).min(14.0);
-        self.p.fill(r, q, bg);
+        if kind == Kind::Normal {
+            self.plate(r, q, bg);
+        } else {
+            self.p.fill(r, q, bg);
+        }
         match glyph {
             Some(gl) if label.is_empty() => self.p.icon(gl, r, 14.0, fg),
             Some(gl) => {
@@ -306,7 +377,11 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
-        self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
+        if on {
+            self.p.fill(t, 12.0, self.c.accent);
+        } else {
+            self.plate(t, 12.0, self.c.track);
+        }
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
         self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
@@ -315,7 +390,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let value = self.st.sliding.as_ref().filter(|x| x.0 == slide).map_or(value, |x| x.1);
         let v = value.clamp(0.0, 1.0);
         let q = r.h / 2.0;
-        self.p.fill(r, q, self.c.track);
+        self.plate(r, q, self.c.track);
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
         self.p.fill(fill, q, self.c.accent);
         if let Some(gl) = glyph {
@@ -332,20 +407,25 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// With corners of its own: `radius` around all of them, `inner` around each.
     pub fn segments_in(&mut self, r: Rect, items: &[(String, bool, Act)], radius: f32, inner: f32) {
-        self.p.fill(r, radius, self.c.well);
+        self.plate(r, radius, self.c.well);
+        let (back, ink) = if self.c.edge.is_some() { (self.c.accent, self.c.on_accent) } else { (self.c.raised, self.c.text) };
         let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
-                self.p.fill(cell, inner, self.c.raised);
+                self.p.fill(cell, inner, back);
             }
-            self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
+            self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { ink } else { self.c.dim });
             let s = self.spot(cell, label, inner, act.clone());
             s.role = Role::Radio(*on);
         }
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
         let on = self.st.field == Some(f);
-        self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
+        let q = (r.h / 2.0).min(14.0);
+        self.plate(r, q, if on { self.c.raised } else { self.c.well });
+        if on && self.c.edge.is_some() {
+            self.chosen(r, q, 0.0);
+        }
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {
             self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
@@ -462,8 +542,19 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 }
 
+/// In a contrast theme the outline shows the shape, and the fill is the background text is meant for.
+fn plate(p: &Painter, c: &Palette, r: Rect, radius: f32, col: Color) {
+    match c.edge {
+        Some(e) => {
+            p.fill(r, radius, c.solid);
+            p.stroke(r, radius, 1.0, e);
+        }
+        None => p.fill(r, radius, col),
+    }
+}
+
 pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
-    p.fill(r, r.h * 0.26, c.track);
+    plate(p, c, r, r.h * 0.26, c.track);
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }

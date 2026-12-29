@@ -85,6 +85,67 @@ Not released yet. This is what is in so far; more is on its way.
 - Buttons for your documents, downloads and pictures beside the power button of Start (off).
 - An app you never use can be hidden from Start. The search still finds it.
 - If you prefer them, the Start menu of Windows and its search can stay in use while Smooth does the rest (off).
+- Copy the text in a picture: from the card of a screenshot, or from the menu of a picture in the clipboard list. Windows reads it on your
+  computer.
+- A copied link can be shown as a QR code for your phone, and a copied colour can be copied as rgb or hsl from its menu.
+- Forget copied things after a day, a week or a month, and choose how many are remembered: 50, 150 or 500 (Settings → Privacy).
+- New notifications can show on a card in a corner of the screen instead of in the pill, and with several screens you choose which one tells
+  (Settings → Notifications).
+- Smooth can hide the banners of Windows, so that nothing shows twice. Calls, alarms and reminders keep theirs. Off by default.
+- Notifications and login codes can also show over a video or a game in full screen. Off by default.
+- The pill can say so when a window flashes, for messengers that do nothing else when somebody writes. Off by default.
+- A stopwatch, next to the timer in Home.
+- A timer can ring when the time is up, and offers five more minutes. Choose which quick timers Home has, and whether a break follows focus.
+- Smooth can remind you 5 to 60 minutes before an event. When the event has a video call, the pill has a button to join it.
+- A click on the clock can open a calendar of its own, with the whole month and the events of the day (Settings → Islands).
+- The weather shows seven days with the chance of rain, the hours of the day you click, the UV index and the next sunrise or sunset. Air
+  quality can be switched on.
+- Windows in Alt+Tab have a button to close them: point at one and click the ×. Ctrl+W closes the chosen one, like Delete.
+- The bar and its panels work with a finger: tap, hold for the menu, push lists with momentum, and drag islands and apps along the bar. The
+  keyboard on the screen comes when you tap a field, and the panel makes room for it.
+- An island for your virtual desktops, as dots or numbers. Click one to go there, turn the wheel for the next, click the one you are on for
+  Task View, or right-click to add or close one. Off by default, under Settings → Islands.
+- The mouse wheel over the bar can switch virtual desktops instead of changing the volume, under Settings → Bar.
+- Alt+Tab can show only the windows of the screen you are on, choose windows only by click, and open at the bar instead of in the middle.
+  All off by default, under Settings → Apps and windows.
+- Alt and the key above Tab can go through the windows of the app in front. Off by default, under Settings → Shortcuts.
+- Apps on the bar show their badges, such as the number of unread messages, and how far they are with a copy or a download. Can be switched
+  off under Settings → Apps and windows.
+- Drop files on an app to open them with it. Drop a program or a shortcut between the apps to pin it there. Files held over the button for
+  the desktop bring the desktop out.
+- Choose what a click on an app with several windows does: go to the next one, as before, or show all of them. Or give every window an icon
+  of its own, if you like with its title.
+- Every open profile of a browser has an icon of its own, with its picture, and can be pinned.
+- Shift and a click on an app opens a new window.
+- The wheel over an app can go through its windows, or change how loud that app is (off).
+- With "Peek at windows" switched on, pointing at the button for the desktop shows the desktop.
+- Choose which apps show their windows while you point at them: all, only those with several windows, or none.
+- The apps you used last can stay at the end of the bar, up to five of them (off).
+- Under open apps there can be lines instead of dots, or nothing at all.
+- Choose how much the icons grow under the pointer, and whether they hop. Square icons, as many games have them, can be rounded off (off).
+- Drag the icons of programs in the background from quick settings onto the bar, put them in the order you like, and drag them off again.
+- Icons in the background that you never need can be hidden, under Settings → Islands → "Tray icons".
+- A small arrow on the bar can open the other icons in the background, instead of quick settings (Settings → Islands, off).
+- A slider for the shadows under Settings → Appearance, from as they were down to none at all.
+- A slider for the corners, from round to square, and a choice for the border of the glass: off, normal or clearer.
+- Animations can be on or off in Smooth, whatever Windows is set to.
+- While Windows saves energy, Smooth does too: the glass is made from the wallpaper, movements are calmer, and nothing keeps moving. Can be
+  switched to always or never.
+- Contrast themes of Windows are followed: their colours, plain backgrounds, and outlines around cards, buttons and fields.
+- A window that is minimised goes to its icon on the bar, and comes back out of it.
+- The typeface is picked from a list of those installed.
+- White is among the accent colours.
+- Live glass on Windows 10, from version 2004 on.
+- An island for the graphics card, whoever made it: its load with a small curve, its video memory or its temperature. The panel shows the
+  model, all three, and which apps use it most. With two cards it shows the one that is busier. (Settings → Islands, off)
+- Choose how much memory, processor, graphics card, disks and network show on the bar: everything, a compact form, or only the number.
+- Choose which drive the disk island is about, or all of them together.
+- Choose which network adapter the network island measures, and see speeds in Mbps instead of MB/s.
+- End a program from the lists in the panels of memory, processor and graphics card: click it, choose "End task" and confirm. The same menu
+  shows it in its folder.
+- A button in the panels of memory, processor, graphics card, disks and network opens the Task Manager.
+- A recycle bin at the end of the apps: click to open it, drop files on it, empty it from its menu. (Settings → Apps and windows, off)
+- A page of the settings, or all of them, can be put back to how they were at first. What you pinned, hid or named stays.
 
 ### Better
 
@@ -111,6 +172,7 @@ Not released yet. This is what is in so far; more is on its way.
 - Times, sums and dates are written the way your language does it.
 - The town search takes a state or a country after the name.
 - A calendar can be up to 32 MB. One that is larger says so instead of staying empty.
+- A calendar can also be a file on this PC, such as one exported from Outlook.
 - Smooth does less while nothing changes, during a game and while the screen is off.
 - Smooth starts on a fresh Windows, without anything else to install. In the Xbox mode of Windows the bar stays off the screen.
 - The size is a slider now, from 70 to 150 %, instead of four steps.
@@ -138,6 +200,27 @@ Not released yet. This is what is in so far; more is on its way.
 - What you pin to the Windows taskbar shows up on the bar at once.
 - In a menu, typing a letter goes to the next entry that begins with it.
 - The program file is smaller than that of 0.6, although there is a lot more in it.
+- Text that looks like an access key or a private key is no longer remembered when you copy it. Can be switched off under Settings →
+  Privacy.
+- The space key, or a click on the picture, shows a copied thing with all the room there is.
+- Smooth stays quiet while your screen is shared, recorded or shown by a projector. Can be switched off under Settings → Notifications.
+- The notifications of one app are together in Home: the newest shows, and a click on the number lists the rest.
+- An app that wants your attention is much easier to spot on the bar.
+- When focus ends, Smooth says who wrote in the meantime.
+- A file can be taken off the recent ones with a right click. The file itself stays.
+- The settings say how to add holidays to the calendar.
+- A click beside Alt+Tab closes it without switching.
+- Alt+Tab opens a little faster.
+- Windows on all desktops are on the bar and in Alt+Tab when Windows is set that way.
+- The settings for the icons of the apps have a group of their own.
+- Scrolling over an icon in the background goes to its program, some of which change the volume that way, and no longer to the volume of
+  Windows.
+- The settings say why the glass is solid when transparency is switched off in Windows.
+- Buttons with nothing but an icon say what they do when you point at them.
+- The lists of the hungriest programs count the helpers of an app to that app, so a browser is one line with all it really uses. Programs
+  Windows keeps closed to others, such as the virus scanner, are counted now too.
+- The panel of the processor tells how long Windows has been running.
+- The GitHub panel shows what you did in the last 7 and the last 30 days.
 
 ### Fixed
 
@@ -173,6 +256,7 @@ Not released yet. This is what is in so far; more is on its way.
 - Events that repeat are on the right days, also around the change to summer or winter time, and a very full calendar no longer makes Smooth
   slow.
 - A timer of ".5h" takes half an hour and not five.
+- "1h 30" and "1:30:00" work as timers too, and a button starts what you typed.
 - Networks whose key has 64 hexadecimal digits can be joined, and a second attempt to join is no longer undone by the first.
 - The memory of programs is counted as in Task Manager, and the network shows no false peak after it was away.
 - AI limits: the limits of Claude are right when the Claude app comes as a package of Windows, the newest reading of Codex counts, and readings
@@ -195,6 +279,16 @@ Not released yet. This is what is in so far; more is on its way.
 - Events in calendars that write the time with a small "z" are at the right hour.
 - The bars beside the music also dance on headphones and sound cards with many channels.
 - A date typed into the search is no longer taken for a sum.
+- Store games in full screen are on the bar, and Alt+Tab gets out of them.
+- File dialogs no longer leave an empty icon on the bar behind.
+- After minimising a window, Alt+Tab goes back to it first.
+- Win+← and Win+→ also move windows while a game keeps other shortcuts from working.
+- A second click on the button that opened Start or a panel closes it, also when the panel has grown over that button.
+- An app that is hidden from the bar shows again when you pin it from Start or the search.
+- File Explorer can be pinned and started also where Windows leaves it out of its list of apps.
+- On versions of Windows before 24H2 the load of the processor was a few percent below what the Task Manager shows.
+- A timer goes on after you sign out, restart Windows or Smooth ends in another way.
+- The words next to the pointer follow what they tell about, such as the speed in the tray icon of a VPN.
 
 ## 0.6.0
 

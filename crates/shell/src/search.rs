@@ -16,7 +16,7 @@ use smooth_core::removal::Remove;
 use smooth_core::slash::{self, Group, Typed, Word};
 use smooth_core::{calc, query, quickadd, search};
 use smooth_platform::apps::App;
-use smooth_platform::stats::Program;
+use smooth_platform::stats::Process;
 use smooth_platform::util::file_stem;
 use std::rc::Rc;
 
@@ -93,7 +93,7 @@ fn app_hit(st: &State, app: &App, score: i32) -> Hit {
 }
 /// Where the program of an app is.
 pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
-    app_place(id, st.app(id))
+    app_place(id, st.app(st.profile(id).map_or(id, |p| &p.app)))
 }
 fn app_place(id: &str, a: Option<&App>) -> Option<(char, &'static str, Act)> {
     let act = match a {
@@ -119,8 +119,10 @@ fn app_actions(st: &State, id: &str, app: Option<&App>) -> [Vec<(char, &'static 
         run.push((g::SETTINGS, tr("App settings"), Act::Url(format!("ms-settings:appsfeatures-app?{family}"))));
     }
     let mut v = vec![];
-    let bar = st.pins().iter().any(|p| p == id);
-    let start = st.cfg.bar.start_pins.as_ref().map_or(bar, |pins| pins.contains(id));
+    let pinned = st.pins().iter().any(|p| p == id);
+    let start = st.cfg.bar.start_pins.as_ref().map_or(pinned, |pins| pins.contains(id));
+    // One that is hidden from the bar is not there, pinned or not.
+    let bar = pinned && !st.cfg.bar.hidden_apps.iter().any(|h| h == id);
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
     let gone = match app.map_or(&Remove::No, |a| &a.remove) {
@@ -194,7 +196,7 @@ fn bookmarks(st: &State, q: &str) -> Vec<Hit> {
 }
 
 /// What a running program is called: like the app, if it is one.
-pub fn program_name(st: &State, p: &Program) -> String {
+pub fn program_name(st: &State, p: &Process) -> String {
     st.app_name(st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&p.exe)).map_or(&p.exe, |a| &a.id))
 }
 /// The running programs of that name. Choosing one only asks.
@@ -204,7 +206,7 @@ fn to_end(st: &State, name: &str) -> Vec<Hit> {
     let found = st.programs.iter().filter_map(|p| {
         let title = program_name(st, p);
         let s = search::score_exact(name, &title).max(search::score_exact(name, &file_stem(&p.exe))).filter(|s| *s > vague)?;
-        let sub = if p.ids.len() > 1 { format!("{} · {}", p.exe, p.ids.len()) } else { p.exe.clone() };
+        let sub = if p.all.len() > 1 { format!("{} · {}", p.exe, p.all.len()) } else { p.exe.clone() };
         Some(hit(&title, &sub, IconRef::App(p.exe.clone()), tr("Process"), Act::Open(What::Menu(Menu::End(p.clone()))), 900 + (s / 10).min(99)))
     });
     let mut v: Vec<Hit> = found.collect();
@@ -273,7 +275,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, a, s + known + habit(&a.id)));
         }
     }
-    let commands: [(&'static str, char, Act); 16] = [
+    let commands: [(&'static str, char, Act); 18] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -282,6 +284,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Shut down", g::POWER, Act::Session(Session::ShutDown)),
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
         ("Focus", g::FOCUS, Act::Focus),
+        ("Stopwatch", g::TIMER, Act::Stopwatch),
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
         ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
@@ -289,6 +292,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Task Manager", g::SPEED, Act::Url(smooth_platform::util::system("taskmgr.exe"))),
         ("Run", g::WINDOW, Act::RunDialog),
         ("Show desktop", g::HIDE, Act::ShowDesktop),
+        ("Calendar", g::CALENDAR, Act::Open(What::Calendar)),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands.clone() {
@@ -643,6 +647,16 @@ mod tests {
         assert!(as_admin(&results(&st, "2+2")[0]).is_none());
     }
     #[test]
+    fn an_app_hidden_from_the_bar_can_be_pinned_there_again() {
+        let mut st = state();
+        st.cfg.bar.pins = Some(vec!["notion".into()]);
+        let bar = |st: &State| with_app(st, "notion")[1].last().map(|a| a.1);
+        assert_eq!(bar(&st), Some("Unpin from the bar"));
+        st.cfg.bar.hidden_apps.push("notion".into());
+        assert_eq!(bar(&st), Some("Pin to the bar"));
+        assert_eq!(with_app(&st, "notion")[1][0].1, "Unpin from Start", "there it still is");
+    }
+    #[test]
     fn a_slip_finds_an_app_but_ends_no_session() {
         let st = state();
         assert_eq!(results(&st, "claculator")[0].title, "Calculator");
@@ -785,7 +799,7 @@ mod tests {
     #[test]
     fn a_program_ends_only_after_a_question() {
         let mut st = state();
-        let p = |exe: &str, n: u32| Program { exe: exe.into(), ids: (0..n).map(|i| (8 + i, 1)).collect() };
+        let p = |exe: &str, n: u32| Process { exe: exe.into(), all: (0..n).map(|i| smooth_platform::stats::Instance { pid: 8 + i, started: 1 }).collect(), ..Default::default() };
         st.programs = vec![p(r"C:\B\Browser.exe", 12), p(r"C:\N\n.exe", 1), p(r"C:\Ź\Źródło.exe", 1), p(r"C:\W\RuntimeBroker.exe", 2)];
         st.apps[0].target = r"c:\n\N.EXE".into();
         st.apps.push(smooth_platform::apps::App { id: "b".into(), name: "Skills Browser".into(), ..Default::default() });
@@ -842,8 +856,19 @@ mod tests {
         st.net.bluetooth = Some(false);
         st.mode = Some(smooth_platform::power::Mode::Balanced);
         st.timer = Some(Timer { total: 60, ends: std::time::Instant::now(), paused: None, focus: false });
-        st.notes =
-            vec![smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None }];
+        st.notes = vec![smooth_platform::notify::Note {
+            id: 1,
+            app: "Mail".into(),
+            aumid: String::new(),
+            title: "Hi".into(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            link: None,
+            source: None,
+            tray: None,
+            asks: false,
+        }];
         st.code = Some(Code { digits: "123456".into(), from: "Messages".into(), copied: false, until: std::time::Instant::now() });
         st
     }

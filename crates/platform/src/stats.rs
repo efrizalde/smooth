@@ -1,17 +1,22 @@
-//! Processor, memory, disks, network traffic. Read only while something shows them.
-use crate::util::{file_stem, image_path, process_path};
+//! Processor, memory, disks, network traffic, graphics cards. Read only while something shows them.
+use crate::counters::Counters;
+use crate::gpu::Cards;
+pub use crate::gpu::Gpu;
+use crate::util::{file_stem, image_path, process_path, text};
 use crate::wins::{describe, is_shell};
 use smooth_core::flow::{Count, Flow};
 use smooth_core::search::part_of_windows;
-use std::collections::{BTreeMap, HashMap};
+use smooth_core::stats::{entries, Entry, Sample};
+pub use smooth_core::stats::{By, Instance, Process};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusNotPresent;
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Ioctl::*;
-use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
@@ -26,29 +31,41 @@ pub struct Disk {
     /// How much of the time the drive it is on was at work, 0–1.
     pub busy: f32,
 }
+impl Disk {
+    /// As Explorer calls it.
+    pub fn name(&self) -> String {
+        let label = if self.label.is_empty() { smooth_core::i18n::tr("Disk") } else { &self.label };
+        format!("{label} ({}:)", self.letter)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    /// Seconds since Windows was started.
+    pub uptime: i64,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
     /// Bytes per second.
     pub down: f64,
     pub up: f64,
+    /// The name of the network adapter that was asked for, if it is there.
+    pub adapter: String,
+    /// The one that stands for all comes first.
+    pub gpus: Vec<Gpu>,
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct Process {
-    pub exe: String,
-    pub cpu: f32,
-    pub memory: u64,
-}
-/// A running program that can be ended.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Program {
-    pub exe: String,
-    /// Its processes: the number, which Windows gives away again, and when each was created.
-    pub ids: Vec<(u32, u64)>,
+/// What is wanted besides the load of the processor, the memory and the traffic.
+#[derive(Clone, Debug, Default)]
+pub struct Ask {
+    pub disks: bool,
+    pub disk_activity: bool,
+    /// Which network adapter; empty for the one that leads to the internet.
+    pub adapter: String,
+    pub gpu: bool,
+    pub celsius: bool,
+    /// The programs that take the most of something, and which processes have a window.
+    pub top: Option<(By, HashSet<u32>)>,
 }
 
 #[derive(Default)]
@@ -58,10 +75,13 @@ pub struct Sampler {
     net_at: Option<Instant>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
-    /// `(creation_time, kernel + user)` per PID for `top()`.
-    per_process: HashMap<u32, (u64, u64)>,
+    /// How long each process worked, and its path, for `top()`.
+    per_process: HashMap<Instance, (u64, String)>,
+    answer: Vec<u64>,
     process_total: u64,
     top_at: Option<Instant>,
+    cards: Option<Cards>,
+    utility: Option<Utility>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -76,27 +96,64 @@ fn cpu_times() -> (u64, u64) {
     (ft(i), ft(k) + ft(u))
 }
 
+/// How much the processor got done, compared with its normal clock. That is what the Task Manager showed before Windows
+/// 11 24H2, and with a clock above the normal one it is more than the time it was at work.
+struct Utility {
+    counters: Counters,
+    was: (u64, u64),
+}
+static BY_UTILITY: LazyLock<bool> = LazyLock::new(|| crate::util::build() < 26100);
+impl Utility {
+    fn new() -> Option<Utility> {
+        const PROCESSOR: GUID = GUID::from_u128(0xb4fc721a_0378_476f_89ba_a5a79f810b36);
+        Some(Utility { counters: Counters::open(PROCESSOR, "_Total")?, was: (0, 0) })
+    }
+    fn load(&mut self) -> Option<f32> {
+        let mut now = (0, 0);
+        self.counters.read([26, 27], |_, [done, time]| now = (done, time))?;
+        let was = std::mem::replace(&mut self.was, now);
+        // The second one has only 32 bits, and starts over.
+        let time = (now.1 as u32).wrapping_sub(was.1 as u32);
+        (was.0 > 0 && time > 0).then(|| (now.0.saturating_sub(was.0) as f64 / time as f64 / 100.0).min(1.0) as f32)
+    }
+}
+
 impl Sampler {
-    pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
+    pub fn sample(&mut self, ask: &Ask) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
         self.cpu = (idle, total);
+        if *BY_UTILITY && self.utility.is_none() {
+            self.utility = Utility::new();
+        }
+        let time = if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 };
+        let cpu = self.utility.as_mut().and_then(Utility::load).unwrap_or(time);
         let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         unsafe {
             let _ = GlobalMemoryStatusEx(&mut m);
         }
-        let traffic = traffic();
+        let (traffic, adapter) = traffic(&ask.adapter);
         let now = Instant::now();
         let secs = self.net_at.replace(now).map_or(0.0, |at| (now - at).as_secs_f64());
         let (down, up) = self.net.speed(traffic, secs);
-        let mut list = if disks { self::disks() } else { vec![] };
-        if disk_activity && !list.is_empty() {
+        let mut list = if ask.disks { disks() } else { vec![] };
+        if ask.disk_activity && !list.is_empty() {
             self.activity(&mut list);
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+        if !ask.gpu {
+            self.cards = None;
+        }
+        let gpus = if ask.gpu { self.cards.get_or_insert_default().sample(ask.celsius) } else { vec![] };
+        let uptime = unsafe { GetTickCount64() } as i64 / 1000;
+        Stats { cpu, uptime, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up, adapter, gpus }
+    }
+    /// Nobody looks any more: let go of what is held open.
+    pub fn rest(&mut self) {
+        (self.cards, self.utility) = (None, None);
+        self.clear_top();
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -113,85 +170,55 @@ impl Sampler {
 
     /// Drop cached per-process timings so reopening the widget starts fresh.
     pub fn clear_top(&mut self) {
-        self.per_process.clear();
+        (self.per_process, self.answer) = Default::default();
         self.process_total = 0;
         self.top_at = None;
     }
 
-    /// The hungriest programs, processes of one program added together.
-    pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
+    /// The hungriest programs, with the processes that work for them. `windows`: which have a window.
+    pub fn top(&mut self, n: usize, by: By, windows: &HashSet<u32>) -> Vec<Process> {
         let now = Instant::now();
         // When the widget was closed (e.g. with no stats island on the bar), old deltas are stale.
         if self.top_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
             self.clear_top();
         }
-        let mut by_exe: HashMap<String, (f32, u64)> = HashMap::new();
-        let mut seen = HashMap::with_capacity(self.per_process.len());
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
-        let walked = walk(|pid, p| {
-            // The number Task Manager shows. Older builds do not know it and refuse the larger structure.
-            let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
-            unsafe {
-                if GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32).is_err() {
-                    let _ = GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
-                    c.PrivateWorkingSetSize = c.PrivateUsage;
-                }
-            }
-            let (created, used) = times(p);
-            let cpu = process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
-            seen.insert(pid, (created, used));
-            if let Some(exe) = image_path(p) {
-                let entry = by_exe.entry(exe).or_insert((0.0, 0));
-                entry.0 += cpu;
-                entry.1 += c.PrivateWorkingSetSize as u64;
-            }
-        });
-        if !walked {
-            return vec![];
+        let mut seen = HashMap::with_capacity(self.per_process.len());
+        let mut samples = vec![];
+        // The first one is nobody: what the processor does while it does nothing.
+        for e in self.processes().into_iter().filter(|e| e.id.pid != 0) {
+            let old = self.per_process.remove(&e.id);
+            let cpu = old.as_ref().map_or(0.0, |o| e.used.saturating_sub(o.0) as f32 / dt as f32);
+            // The path stays the same. Those of Windows itself keep it to themselves.
+            let exe = old.map(|o| o.1).or_else(|| process_path(e.id.pid)).filter(|p| !p.is_empty()).unwrap_or(e.name);
+            seen.insert(e.id, (e.used, exe.clone()));
+            samples.push(Sample { id: e.id, parent: e.parent, exe, cpu, memory: e.memory });
         }
         self.per_process = seen;
         self.process_total = total;
         self.top_at = Some(now);
-        let mut out: Vec<Process> = by_exe.into_iter().map(|(exe, (cpu, memory))| Process { exe, cpu, memory }).collect();
-        if by_memory {
-            out.sort_by_key(|p| std::cmp::Reverse(p.memory));
-        } else {
-            out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
-        }
-        out.truncate(n);
-        out
+        let gpu = |all: &[Instance]| self.cards.as_ref().map_or(0.0, |c| c.program(&all.iter().map(|i| i.pid).collect::<Vec<_>>()));
+        smooth_core::stats::top(&samples, windows, n, by, gpu)
     }
-}
-
-/// Go through all processes that can be opened; `false` when Windows does not list them.
-fn walk(mut f: impl FnMut(u32, HANDLE)) -> bool {
-    unsafe {
-        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
-        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(s, &mut e).is_ok();
-        while more {
-            let pid = e.th32ProcessID;
-            if let Some(p) = (pid > 4).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()).flatten() {
-                f(pid, p);
-                let _ = CloseHandle(p);
+    /// All of them at once, also those that cannot be opened: a third of them on a normal computer.
+    fn processes(&mut self) -> Vec<Entry> {
+        const PROCESSES: i32 = 5;
+        windows_core::link!("ntdll.dll" "system" fn NtQuerySystemInformation(what: i32, out: *mut u64, len: u32, needed: *mut u32) -> NTSTATUS);
+        for _ in 0..4 {
+            let (mut n, len) = (0, self.answer.len() * 8);
+            match unsafe { NtQuerySystemInformation(PROCESSES, self.answer.as_mut_ptr(), len as u32, &mut n) } {
+                STATUS_SUCCESS if n as usize <= len => {
+                    let b = unsafe { std::slice::from_raw_parts(self.answer.as_ptr() as *const u8, n as usize) };
+                    return entries(b, b.as_ptr() as usize);
+                }
+                // Some more may have started until the next try.
+                STATUS_INFO_LENGTH_MISMATCH => self.answer.resize(n as usize / 8 + 8192, 0),
+                _ => break,
             }
-            more = Process32NextW(s, &mut e).is_ok();
         }
-        let _ = CloseHandle(s);
+        vec![]
     }
-    true
-}
-/// When a process was created, and how long it has kept the processor busy.
-fn times(p: HANDLE) -> (u64, u64) {
-    let (mut a, mut b, mut k, mut u) = Default::default();
-    let _ = unsafe { GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u) };
-    (ft(a), ft(k) + ft(u))
-}
-/// Windows stops with a blue screen when one of these ends. If it does not say, better not try.
-fn critical(p: HANDLE) -> bool {
-    let mut yes = BOOL::default();
-    unsafe { IsProcessCritical(p, &mut yes) }.is_err() || yes.as_bool()
 }
 
 /// Whose process it is, as the bytes of a SID.
@@ -208,73 +235,119 @@ fn owner(p: HANDLE) -> Option<Vec<u8>> {
         Some(std::slice::from_raw_parts(sid.0 as *const u8, GetLengthSid(sid) as usize).to_vec())
     }
 }
-
-/// The user's own programs in this session that may be ended, sorted by path. Not among them is the desktop, and no copy of
-/// Smooth, wherever it is and whatever its file is called: one of its processes is the guard, which brings the taskbar back.
-pub fn programs() -> Vec<Program> {
+/// The user's own programs in this session that may be ended, sorted by path. Each stands for itself here: whoever asks for one
+/// by its name means that one, and not the terminal it works for. `windows`: which processes have a window. Not among them is
+/// any copy of Smooth, whatever its file is called: one of its processes is the guard, which brings the taskbar back.
+pub fn programs(windows: &HashSet<u32>) -> Vec<Process> {
     let session = |pid| {
         let mut s = 0;
         unsafe { ProcessIdToSessionId(pid, &mut s) }.is_ok().then_some(s)
     };
-    let me = std::process::id();
-    let (Some(own), Some(here), Some(user)) = (process_path(me), session(me), owner(unsafe { GetCurrentProcess() })) else { return vec![] };
-    let mut spared = vec![own.to_lowercase()];
-    let mut found: BTreeMap<String, Program> = BTreeMap::new();
-    walk(|pid, p| {
-        let Some(exe) = image_path(p).filter(|exe| session(pid) == Some(here) && !part_of_windows(&file_stem(exe))) else { return };
+    let (Some(here), Some(user)) = (session(std::process::id()), owner(unsafe { GetCurrentProcess() })) else { return vec![] };
+    let mut spared = HashSet::new();
+    let mut found: BTreeMap<String, Process> = BTreeMap::new();
+    for e in Sampler::default().processes() {
+        let pid = e.id.pid;
+        if pid <= 4 || session(pid) != Some(here) || part_of_windows(&file_stem(&e.name)) {
+            continue;
+        }
+        let Ok(p) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { continue };
+        let (exe, whose) = (image_path(p), owner(p));
+        let _ = unsafe { CloseHandle(p) };
+        let Some(exe) = exe else { continue };
         let key = exe.to_lowercase();
         if is_shell(pid) {
-            spared.push(key);
-        } else if !critical(p) && owner(p).as_ref() == Some(&user) {
-            found.entry(key).or_insert(Program { exe, ids: vec![] }).ids.push((pid, times(p).0));
+            spared.insert(key);
+        } else if whose.as_ref() == Some(&user) {
+            let app = found.entry(key).or_insert_with(|| Process { exe, ..Default::default() });
+            app.memory += e.memory;
+            app.window |= windows.contains(&pid);
+            app.all.push(e.id);
         }
-    });
-    found.retain(|key, p| !spared.contains(key) && !describe(&p.exe).eq_ignore_ascii_case(smooth_core::APP));
+    }
+    found.retain(|key, p| !spared.contains(key) && may_end(p) && !describe(&p.exe).eq_ignore_ascii_case(smooth_core::APP));
     found.into_values().collect()
 }
-/// End all processes of a program. What is gone already is fine, and so is what has been started again since: that is not what
-/// was asked about. `false` when Windows refused one.
-pub fn end(p: &Program) -> bool {
-    // Every one gets its turn, whatever happened to those before it.
-    p.ids.iter().filter(|(pid, created)| !end_one(*pid, *created)).count() == 0
+
+/// See [`smooth_core::stats::may_end`].
+pub fn may_end(p: &Process) -> bool {
+    let (windows, own) = (crate::util::explorer(), std::env::current_exe().unwrap_or_default());
+    smooth_core::stats::may_end(p, windows.trim_end_matches("explorer.exe"), &own.to_string_lossy())
 }
-fn end_one(pid: u32, created: u64) -> bool {
+/// End a program and all that works for it. The list it comes from may be old by now. `false` if something is left.
+pub fn end(p: &Process) -> bool {
+    may_end(p) && p.all.iter().filter(|i| !end_one(i)).count() == 0
+}
+fn end_one(i: &Instance) -> bool {
+    if crate::wins::is_shell(i.pid) || i.pid == std::process::id() {
+        return false;
+    }
     unsafe {
-        let p = match OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        let p = match OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, i.pid) {
             Ok(p) => p,
-            // Nobody has this number any more.
+            // Helpers often leave with their app.
             Err(e) => return e.code() == ERROR_INVALID_PARAMETER.to_hresult(),
         };
+        let (mut started, mut b, mut c, mut d) = Default::default();
+        // Windows stops without one of those, whoever they belong to.
+        let mut critical = BOOL(1);
+        let known = GetProcessTimes(p, &mut started, &mut b, &mut c, &mut d).is_ok() && IsProcessCritical(p, &mut critical).is_ok();
+        let another = known && ft(started) != i.started;
         // One that has ended stays around for as long as anybody holds on to it, and cannot be ended again.
         let gone = || {
             let mut code = 0;
             GetExitCodeProcess(p, &mut code).is_ok() && code != STILL_ACTIVE.0 as u32
         };
-        // Asked of the handle, not of the number, which may belong to somebody else by now.
-        let done = times(p).0 != created || gone() || !is_shell(pid) && !critical(p) && (TerminateProcess(p, 1).is_ok() || gone());
+        let done = another || gone() || known && !critical.as_bool() && (TerminateProcess(p, 1).is_ok() || gone());
         let _ = CloseHandle(p);
         done
     }
 }
 
-fn process_cpu(old: Option<(u64, u64)>, created: u64, used: u64, dt: u64) -> f32 {
-    match old {
-        // Ignore a reused PID so a new process does not inherit an old one's CPU delta.
-        Some((old_created, old_used)) if old_created == created && dt > 0 => used.saturating_sub(old_used) as f32 / dt as f32,
-        _ => 0.0,
+/// What one adapter has counted, and its name if it was asked for. All together would count twice: what goes through a
+/// virtual one goes through a real one too.
+fn traffic(adapter: &str) -> (Option<Count>, String) {
+    let mut row = MIB_IF_ROW2::default();
+    unsafe {
+        let known = if adapter.is_empty() {
+            GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut row.InterfaceIndex) == 0
+        } else {
+            u128::from_str_radix(&adapter.replace('-', ""), 16).is_ok_and(|id| ConvertInterfaceGuidToLuid(&GUID::from_u128(id), &mut row.InterfaceLuid).is_ok())
+        };
+        if !known || GetIfEntry2(&mut row).is_err() || row.OperStatus == IfOperStatusNotPresent {
+            return Default::default();
+        }
     }
+    let name = if adapter.is_empty() { String::new() } else { text(&row.Alias) };
+    (Some(Count { adapter: row.InterfaceIndex, down: row.InOctets, up: row.OutOctets }), name)
 }
 
-fn traffic() -> Option<Count> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Adapter {
+    pub id: String,
+    pub name: String,
+}
+/// The network adapters there are to choose from, by name.
+pub fn adapters() -> Vec<Adapter> {
+    let mut table = std::ptr::null_mut();
+    let mut all = vec![];
     unsafe {
-        // Only the interface that leads to the internet; virtual ones would count twice.
-        let mut i = 0u32;
-        if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
-            return None;
+        if GetIfTable2(&mut table).is_err() || table.is_null() {
+            return all;
         }
-        let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
-        GetIfEntry2(&mut row).is_ok().then_some(Count { adapter: i, down: row.InOctets, up: row.OutOctets })
+        for row in std::slice::from_raw_parts((&raw const (*table).Table).cast::<MIB_IF_ROW2>(), (*table).NumEntries as usize) {
+            let name = text(&row.Alias);
+            // Filters repeat what the adapter below them counts. Windows marks the names of those it hides with a star.
+            let filter = row.InterfaceAndOperStatusFlags._bitfield & 2 != 0;
+            let real = !matches!(row.Type, IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL) && row.OperStatus != IfOperStatusNotPresent;
+            if real && !filter && !name.is_empty() && !name.contains('*') {
+                all.push(Adapter { id: format!("{:?}", row.InterfaceGuid), name });
+            }
+        }
+        FreeMibTable(table.cast());
     }
+    all.sort_by_key(|a| a.name.to_lowercase());
+    all
 }
 
 /// The part of the time between two readings of (idle time, clock) that was not idle.
@@ -327,45 +400,21 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Waits for half a minute, without a window.
-    fn child() -> std::process::Child {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        let (none, no_window) = (Stdio::null, CREATE_NO_WINDOW.0);
-        Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdin(none()).stdout(none()).stderr(none()).creation_flags(no_window).spawn().unwrap()
-    }
     #[test]
     fn neither_smooth_nor_the_desktop_can_be_ended() {
-        let v = programs();
-        let own = process_path(std::process::id()).unwrap();
+        let me = std::process::id();
+        let v = programs(&HashSet::new());
+        let own = process_path(me).unwrap();
         assert!(!v.is_empty() && !v.iter().any(|p| p.exe.eq_ignore_ascii_case(&own)));
-        assert!(!v.iter().flat_map(|p| &p.ids).any(|(pid, _)| *pid == std::process::id() || is_shell(*pid)));
+        assert!(!v.iter().flat_map(|p| &p.all).any(|i| i.pid == me || is_shell(i.pid)));
     }
     #[test]
     fn another_user_and_parts_of_windows_are_left_alone() {
         let me = owner(unsafe { GetCurrentProcess() }).unwrap();
         // Revision 1, and as long as the number of its parts says.
         assert_eq!((me[0], me.len()), (1, 8 + 4 * me[1] as usize));
-        assert!(!programs().iter().any(|p| part_of_windows(&file_stem(&p.exe)) || describe(&p.exe) == smooth_core::APP));
-    }
-    #[test]
-    fn a_program_ends_only_if_it_is_still_the_same_one() {
-        let mut c = child();
-        let v = programs();
-        let found = v.iter().find_map(|p| Some((&p.exe, *p.ids.iter().find(|i| i.0 == c.id())?)));
-        // Others may be running this program too, so only the one started here is named.
-        let one = found.map(|(exe, id)| Program { exe: exe.clone(), ids: vec![id] });
-        let another = one.clone().map(|p| Program { ids: vec![(c.id(), p.ids[0].1 + 1)], ..p });
-        let spared = another.as_ref().is_some_and(end) && c.try_wait().unwrap().is_none();
-        let ended = one.as_ref().is_some_and(end);
-        let again = one.as_ref().is_some_and(end);
-        // Whatever failed, it does not stay behind. If it was ended here, that would hide a claim that is not true.
-        if !ended {
-            let _ = c.kill();
-        }
-        assert_eq!(c.wait().unwrap().code(), Some(1));
-        assert!(spared && ended && again, "{spared} {ended} {again}");
-        assert!(one.unwrap().exe.to_lowercase().ends_with("ping.exe"));
+        let v = programs(&HashSet::new());
+        assert!(v.iter().all(|p| may_end(p) && !part_of_windows(&file_stem(&p.exe)) && describe(&p.exe) != smooth_core::APP));
     }
     #[test]
     fn activity_is_the_time_not_idle() {
@@ -378,22 +427,71 @@ mod tests {
         assert_eq!(busy((500, 900), (1, 2)), 0.0);
     }
     #[test]
-    fn process_cpu_ignores_reused_pids_and_clears_state() {
-        assert_eq!(process_cpu(None, 10, 50, 100), 0.0);
-        assert_eq!(process_cpu(Some((10, 20)), 10, 45, 100), 0.25);
-        assert_eq!(process_cpu(Some((10, 20)), 99, 45, 100), 0.0);
-        let mut s = Sampler { process_total: 123, top_at: Some(Instant::now()), ..Default::default() };
-        s.per_process.insert(42, (10, 20));
+    fn every_adapter_to_choose_can_be_measured() {
+        for a in adapters() {
+            let (count, name) = traffic(&a.id);
+            assert!(count.is_some() && name == a.name, "{}", a.id);
+        }
+        for gone in ["no adapter", "00000000-0000-0000-0000-000000000001"] {
+            assert_eq!(traffic(gone), (None, String::new()), "never another one instead");
+        }
+    }
+    #[test]
+    fn this_process_is_found_with_what_it_uses() {
+        let mut s = Sampler::default();
+        s.top(1, By::Cpu, &HashSet::new());
+        let me = std::process::id();
+        let all = s.top(usize::MAX, By::Memory, &[me].into());
+        let own = all.iter().find(|p| p.all.iter().any(|i| i.pid == me)).unwrap();
+        assert!(own.window && own.memory > 100_000 && own.exe.starts_with(&std::env::current_exe().unwrap().to_string_lossy()[..3]), "{own:?}");
+        assert!(all.iter().map(|p| p.cpu).sum::<f32>() < 1.5);
         s.clear_top();
-        assert!(s.per_process.is_empty());
-        assert_eq!(s.process_total, 0);
-        assert!(s.top_at.is_none());
+        assert!(s.per_process.is_empty() && s.answer.is_empty() && s.process_total == 0 && s.top_at.is_none());
+    }
+    #[test]
+    fn only_the_very_same_process_is_ended() {
+        use std::os::windows::io::AsRawHandle;
+        let mut child = std::process::Command::new(crate::util::system("ping.exe")).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let (mut a, mut b, mut c, mut d) = Default::default();
+        unsafe { GetProcessTimes(HANDLE(child.as_raw_handle()), &mut a, &mut b, &mut c, &mut d) }.unwrap();
+        let i = Instance { pid: child.id(), started: ft(a) };
+        assert!(end_one(&Instance { started: i.started + 1, ..i }), "one that is gone counts as ended");
+        assert!(child.try_wait().unwrap().is_none(), "but nobody else is");
+        assert!(end_one(&i));
+        assert!(!child.wait().unwrap().success());
+        // It is still known for as long as `child` holds on to it.
+        assert!(end_one(&i));
+        let me = Process { exe: std::env::current_exe().unwrap().to_string_lossy().into(), window: true, all: vec![i], ..Default::default() };
+        assert!(!may_end(&me) && !end(&me));
+    }
+    #[test]
+    #[ignore = "measures this computer"]
+    fn what_a_list_costs() {
+        let mut s = Sampler::default();
+        for _ in 0..5 {
+            let t = Instant::now();
+            let v = s.top(8, By::Memory, &HashSet::new());
+            println!("{:?} for {} processes: {:?}", t.elapsed(), s.per_process.len(), v.iter().map(|p| (p.memory >> 20, p.all.len())).collect::<Vec<_>>());
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    #[test]
+    #[ignore = "measures this computer"]
+    fn utility_goes_with_the_time() {
+        let mut s = Sampler { utility: Utility::new(), ..Default::default() };
+        for _ in 0..6 {
+            let was = s.cpu;
+            let t = Instant::now();
+            let v = s.sample(&Ask::default()).cpu;
+            println!("{v} of {}, {:?}", 1.0 - (s.cpu.0 - was.0) as f32 / (s.cpu.1 - was.1) as f32, t.elapsed());
+            std::thread::sleep(Duration::from_millis(700));
+        }
     }
     #[test]
     fn sample_skips_disks_and_clears_drive_history_when_unused() {
         let mut s = Sampler::default();
         s.drives.insert(0, (10, 20));
-        let out = s.sample(false, false);
+        let out = s.sample(&Ask::default());
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
     }

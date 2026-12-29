@@ -3,7 +3,7 @@ use crate::state::{State, What};
 use crate::ui::Ctx;
 use crate::views::{bar, launcher as search};
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Bar, Edge, Island, Zone};
+use smooth_core::config::{Bar, Corner, Edge, Island, Zone};
 use smooth_core::layout::{fit_apps, grow, make_room, rows, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -38,22 +38,23 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // A panel that grows out of the pill brings it back while it is open.
-    if st.pill_away() && grown.is_none_or(|g| g.0 != Island::Pill) {
+    if st.pill_away(ctx.monitor) && grown.is_none_or(|g| g.0 != Island::Pill) {
         items.retain(|i| i.kind != Island::Pill);
     }
     // The apps take what the others leave.
-    let n = st.tasks_on(ctx.monitor).len();
+    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
     let owner = grown.map(|(i, _)| i);
+    let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + bar::SLOT, ctx.w - margin * 2.0 - others);
+        let (least, room) = (10.0 + always, ctx.w - margin * 2.0 - others - titles);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first. What only is to be
         // clicked goes after all that is to be read.
-        let rank = |i: Island| (!matches!(i, Island::Tray | Island::ShowDesktop), from_pill(i));
+        let rank = |i: Island| (!matches!(i, Island::Tray | Island::Desktops | Island::ShowDesktop), from_pill(i));
         // Keep the island showing an open panel even if its button would no longer fit.
         let Some(out) = items.iter().map(|i| i.kind).filter(|i| !i.fixed() && Some(*i) != owner).max_by_key(|i| rank(*i)) else { break };
         items.retain(|i| i.kind != out);
@@ -83,7 +84,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
+            _ if p.kind == Island::Pill => bar::pill_height(st, ctx.monitor),
             _ => bar::H,
         };
         // Panels grow away from the edge.
@@ -93,17 +94,17 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 }
 
 /// How far from the edge a floating panel starts. Keeps the whole row clear, even when a notification makes the pill taller.
-fn inset(st: &State) -> f32 {
-    st.cfg.bar.distance + bar::pill_height(st) + if st.cfg.bar.magnify { 16.0 } else { 10.0 }
+fn inset(st: &State, monitor: isize) -> f32 {
+    st.cfg.bar.distance + bar::pill_height(st, monitor) + if st.cfg.bar.magnify { 16.0 } else { 10.0 }
 }
 /// How tall a panel of an island can be.
 pub fn room(st: &State, ctx: Ctx) -> f32 {
-    ctx.h - if st.cfg.bar.floating_panels { inset(st) + MARGIN } else { 24.0 }
+    ctx.h - if st.cfg.bar.floating_panels { inset(st, ctx.monitor) + MARGIN } else { 24.0 }
 }
 /// The same island expands in place or anchors the floating widget.
 pub fn widget_owner(what: &What) -> Option<Island> {
     match what {
-        What::Weather => Some(Island::Status),
+        What::Weather | What::Calendar => Some(Island::Status),
         // More apps belongs to the overflow button. Keep the app icons available.
         What::Widget(i) if *i != Island::Apps => Some(*i),
         _ => None,
@@ -140,7 +141,7 @@ pub fn hold(st: &State, ctx: Ctx, places: &mut Vec<(Island, Rect)>, i: Island, x
 }
 
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
-    let inset = inset(st);
+    let inset = inset(st, ctx.monitor);
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
@@ -167,6 +168,13 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
 /// The same place on an island that slides back because the panel next to it closes.
 pub fn follow_island(x: f32, was: Rect, is: Rect) -> f32 {
     is.x + (x - was.x).clamp(0.0, is.w)
+}
+/// A corner of the screen, clear of the bar.
+pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
+    let left = matches!(c, Corner::TopLeft | Corner::BottomLeft);
+    let top = matches!(c, Corner::TopLeft | Corner::TopRight);
+    let far = if top == (st.cfg.bar.edge == Edge::Top) { strip(st) + MARGIN } else { MARGIN };
+    rect(if left { MARGIN } else { ctx.w - s.0 - MARGIN }, if top { far } else { ctx.h - s.1 - far }, s.0, s.1)
 }
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
@@ -261,6 +269,18 @@ mod tests {
         assert!(shown(&st, None));
     }
     #[test]
+    fn a_card_in_a_corner_is_clear_of_the_bar() {
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        for edge in [Edge::Bottom, Edge::Top] {
+            st.cfg.bar.edge = edge;
+            for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
+                let r = corner(&st, ctx, c, (360.0, 90.0));
+                let (above, below) = if edge == Edge::Top { (strip(&st), 0.0) } else { (0.0, strip(&st)) };
+                assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.y >= above + MARGIN && r.bottom() <= ctx.h - below - MARGIN, "{edge:?} {c:?} {r:?}");
+            }
+        }
+    }
+    #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
@@ -290,6 +310,18 @@ mod tests {
         }
         let width = bar::size(&st, &sh, ctx, Island::Tray).0;
         assert!(width > 42.0 && width <= ctx.w * 0.2);
+        // The arrow has the rest: what has no room and what is not pinned, but nothing that is hidden.
+        st.cfg.bar.tray_arrow = true;
+        st.cfg.bar.toggle_tray_pin("app:chat:2");
+        let others = bar::other_tray(&st, ctx);
+        assert!(!others.contains(&0) && others.contains(&1) && others.contains(&29));
+        st.cfg.bar.tray_pins.clear();
+        assert_eq!(bar::other_tray(&st, ctx).len(), 30);
+        assert!(bar::size(&st, &sh, ctx, Island::Tray).0 > 0.0);
+        for i in 1..=30 {
+            st.cfg.bar.toggle_tray_hidden(&format!("app:chat:{i}"));
+        }
+        assert_eq!(islands(&st, &sh, &mut ctx, None), original);
     }
 
     #[test]
@@ -471,6 +503,21 @@ mod tests {
         let (r, by) = aside(ctx, (880.0, 620.0), (5000.0, -5000.0));
         assert_eq!((r.right(), r.y), (ctx.w - MARGIN, MARGIN));
         assert_eq!(aside(ctx, (880.0, 620.0), by).0, r, "it is remembered as far as it got");
+    }
+    #[test]
+    fn titles_stand_next_to_the_icons_while_there_is_room() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        (st.cfg.bar.several, st.cfg.bar.titles) = (smooth_core::config::Several::Apart, true);
+        let mut wide = |n: isize, on| {
+            st.tasks = vec![smooth_core::tasks::Task { id: "a".into(), windows: (1..=n).collect(), pinned: true }];
+            st.cfg.bar.titles = on;
+            let all = islands(&st, &sh, &mut ctx, None);
+            (all.iter().find(|i| i.0 == Island::Apps).unwrap().1.w, ctx.apps)
+        };
+        assert_eq!((wide(3, true).0 - wide(3, false).0, wide(3, true).1), (390.0, 3));
+        assert!(wide(9, true).0 > wide(9, false).0 + 300.0, "narrower ones");
+        assert_eq!(wide(16, true), wide(16, false), "too many to read any");
     }
     #[test]
     fn knows_when_there_are_more_apps() {

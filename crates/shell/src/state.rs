@@ -1,11 +1,12 @@
 //! Everything the interface can show, and everything it can ask for.
+use crate::ui::Badge;
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::bookmarks::Bookmark;
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{Color, Contrast, Palette};
 use smooth_core::command::Shell;
-use smooth_core::config::{Agents, AppsOn, AtRest, Config, DateShows, Hide, Island, Tool};
-use smooth_core::date::{minutes, Date};
+use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
+use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::habits::Habits;
@@ -35,6 +36,8 @@ pub enum What {
     Home,
     /// The music card of Home on its own.
     Player,
+    /// The whole month, which the clock can open.
+    Calendar,
     Start,
     /// Only the search, in the middle of the screen.
     Launcher,
@@ -56,6 +59,8 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    /// A notification on a card in a corner of the screen.
+    Note,
     Settings(Page),
     Welcome(u8),
     /// One part of Home on its own, as a card in the search.
@@ -92,14 +97,14 @@ pub enum Quick {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
     App(String),
+    /// An app with an icon for each window, and this one.
+    One(String, isize),
     StartApp(String),
     StartFolder(u32),
     /// The letters all apps begin with.
     Letters,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
-    /// Asks first: what is not saved is lost.
-    End(os::stats::Program),
     File(String),
     Bar,
     /// The tools of Windows, as under Win+X.
@@ -107,6 +112,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// The typefaces to choose from.
+    Fonts,
     /// The screens to change the settings for.
     Screens,
     /// The ways to show the date.
@@ -117,9 +124,21 @@ pub enum Menu {
     AtRest,
     /// What the web is searched with.
     Engine,
+    /// The drives the disk island can be about.
+    Drive,
+    /// The network adapters to measure.
+    Adapter,
+    RecycleBin,
+    /// The question before a page of the settings starts over, or with About all of them.
+    Reset(Page),
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// The virtual desktops.
+    Desktops,
+    /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
+    Program(os::stats::Process),
+    End(os::stats::Process),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +204,6 @@ pub enum Field {
     Name,
     /// What the pill says at rest.
     Words,
-    Font,
     /// The address of a search engine of one's own.
     Engine,
     Filter,
@@ -202,7 +220,11 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Shadows,
+    Corners,
     IconSize,
+    Growth,
+    Recent,
     Distance,
     Size,
 }
@@ -228,6 +250,16 @@ pub enum Claude {
     Code,
 }
 
+impl Act {
+    /// The app that an icon stands for.
+    pub fn app(&self) -> Option<&String> {
+        match self {
+            Act::App(id) | Act::One(id, _) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
@@ -240,6 +272,8 @@ pub enum Act {
     Seek(f64),
     /// The window of that app with the song that plays.
     Playing(String),
+    /// One window of an app that has an icon for each.
+    One(String, isize),
     Windows(String),
     Launch(String),
     Admin(String),
@@ -270,16 +304,27 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
-    /// Every process of a program found by `kill`, if they are still the same ones.
-    EndProgram(os::stats::Program),
+    /// Every process of a program, if they are still the same ones.
+    EndProgram(os::stats::Process),
     Window(isize),
     ShowDesktop,
+    /// Go to that virtual desktop, or look at the windows of all of them when it is on show already.
+    Desktop(usize),
+    NewDesktop,
+    CloseDesktop,
+    TaskView,
+    EmptyRecycleBin,
     CloseWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
     TimerPause,
     TimerStop,
+    Stopwatch,
+    /// Go on for five more minutes with what is over.
+    Snooze,
+    /// Go to a video call.
+    Join(String),
     Tab(Tab),
     /// Change the settings for this screen, or for all.
     Only(Option<String>),
@@ -289,6 +334,10 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    /// Copy the words in a picture.
+    Words(String),
+    /// Look at what is selected in the list with all the room there is, or go back to the list.
+    Peek,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -298,9 +347,13 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    NotesDismiss(Vec<u32>),
+    /// Show all notifications of a sender, or only the newest again.
+    Unfold(String),
     NotesClear,
     CopyCode,
     Day(Date),
+    Forecast(usize),
     Month,
     EventDelete(usize),
     Field(Field),
@@ -356,6 +409,8 @@ pub enum Act {
     Terminal(bool),
     Url(String),
     Reveal(String),
+    /// Take a file off the list of those opened last. The file itself stays.
+    Unlist(String),
     Copy(String),
     Town(Town),
     Set(Change),
@@ -396,14 +451,45 @@ pub struct Hit {
 
 #[derive(Clone, Debug)]
 pub struct Timer {
+    /// In seconds; 0 for a stopwatch.
     pub total: i64,
+    /// When it ends, or for a stopwatch when it began.
     pub ends: Instant,
     pub paused: Option<Duration>,
     pub focus: bool,
 }
 impl Timer {
+    pub fn new(secs: i64, focus: bool) -> Timer {
+        Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus }
+    }
+    /// A stopwatch that has been going for so long.
+    pub fn up(gone: Duration) -> Timer {
+        let now = Instant::now();
+        Timer { total: 0, ends: now.checked_sub(gone).unwrap_or(now), paused: None, focus: false }
+    }
+    pub fn counts_up(&self) -> bool {
+        self.total == 0
+    }
+    /// What is left, or what has passed on a stopwatch.
     pub fn left(&self) -> Duration {
-        self.paused.unwrap_or_else(|| self.ends.saturating_duration_since(Instant::now()))
+        self.paused.unwrap_or_else(|| if self.counts_up() { self.ends.elapsed() } else { self.ends.saturating_duration_since(Instant::now()) })
+    }
+    pub fn over(&self) -> bool {
+        !self.counts_up() && self.paused.is_none() && self.left().is_zero()
+    }
+    /// The time to show, and how much of the ring is full.
+    pub fn shown(&self) -> (String, f32) {
+        let left = self.left().as_secs_f32();
+        if self.counts_up() {
+            (countdown(left as i64), left % 60.0 / 60.0)
+        } else {
+            (countdown(left.ceil() as i64), left / self.total as f32)
+        }
+    }
+    pub fn go_on(&mut self) {
+        if let Some(t) = self.paused.take() {
+            self.ends = if self.counts_up() { Timer::up(t).ends } else { Instant::now() + t };
+        }
     }
 }
 
@@ -424,6 +510,10 @@ pub enum To {
     /// A file that was downloaded.
     File(String),
     Update,
+    /// A timer that is over; whether it was one to focus.
+    Timer(bool),
+    /// Something in the calendar, with the address if it is a video call.
+    Event(Option<String>),
 }
 
 /// What is known about new versions.
@@ -515,27 +605,63 @@ pub enum Pill {
     Idle,
 }
 
+/// Start, end, title, place, number of an own event, address of its video call.
+pub type Entry = (i64, i64, String, String, Option<usize>, Option<String>);
+
+/// A tray icon on the pointer. The settings change when it is let go.
+pub struct TrayDrag {
+    pub key: String,
+    /// Taken from the bar, not from a panel.
+    pub pinned: bool,
+    pub to: TrayDrop,
+}
+impl TrayDrag {
+    /// The pins after letting go. From the bar into a panel is off the bar as well.
+    pub fn pins(&self, bar: &mut smooth_core::config::Bar) {
+        let off = self.pinned && matches!(self.to, TrayDrop::Among(_));
+        bar.drop_tray(&self.key, if off { &TrayDrop::Out } else { &self.to });
+    }
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
+    /// While a contrast theme is on in Windows, its colours are the ones to use.
+    pub contrast: Option<Contrast>,
     pub pal: Palette,
     /// Taken from the wallpaper.
     pub accent: Color,
     /// Local time in seconds.
     pub now: i64,
     pub user: String,
+    /// The typefaces there are, as of when the list was opened.
+    pub fonts: Vec<String>,
     /// The file of the picture of the account.
     pub user_picture: Option<String>,
 
     pub apps: Vec<os::apps::App>,
     pub wins: Vec<os::wins::Win>,
+    /// Those of them on other virtual desktops, if Windows is set to show them in Alt+Tab only and not on the bar.
+    pub away: Vec<isize>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
     /// Apps with windows that ask to be left out, and why. Those that are shown all the same are among them.
     pub left_out: Vec<(String, Aside)>,
     pub names: HashMap<String, String>,
+    /// The profiles of browsers that have had a window, by the id of their button.
+    pub profiles: HashMap<String, Profile>,
     pub active: isize,
     pub attention: HashSet<isize>,
+    /// Apps that were closed, the last one first.
+    pub closed: Vec<String>,
+    /// The windows in the order they came.
+    pub opened: Vec<isize>,
+    /// What programs put on their taskbar buttons, by window.
+    pub badges: HashMap<isize, Rc<Bitmap>>,
+    /// How far programs are with something, by window.
+    pub progress: HashMap<isize, os::tray::Progress>,
+    /// The numbers of apps from the Store.
+    pub numbers: os::badges::Numbers,
     pub tasks: Vec<Task>,
     /// What the app whose menu is open offers in it.
     pub jumps: Vec<Group>,
@@ -556,6 +682,8 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    /// Not 0 while Windows saves energy, see `Ev::Saver`.
+    pub saver: u8,
     pub can_hibernate: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -571,19 +699,27 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    /// The load of the graphics card that is shown.
+    pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
+    /// Those to choose from, as they were when somebody last wanted to.
+    pub adapters: Vec<os::stats::Adapter>,
     pub top: Vec<os::stats::Process>,
     /// What `kill` can end; only filled while that is typed.
-    pub programs: Vec<os::stats::Program>,
+    pub programs: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    /// The sender whose notifications are all listed.
+    pub unfolded: Option<String>,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// The app whose volume the pill shows, and how loud it is, if it is not that of everything.
+    pub louder: Option<(String, f32)>,
     /// A new song, or one that was stopped or went on, is shown until then.
     pub song_until: Option<Instant>,
     /// The words of the song that plays. None of them can be known, too; `None` means nobody has said yet.
@@ -595,8 +731,11 @@ pub struct State {
     /// How bright the panel is in percent, if Windows tells.
     pub bright: Option<u8>,
     pub tray: Vec<os::tray::Icon>,
+    pub tray_drag: Option<TrayDrag>,
 
     pub weather: Option<Weather>,
+    /// The day whose hours the weather shows.
+    pub forecast: usize,
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
@@ -610,6 +749,8 @@ pub struct State {
     pub update: Update,
     /// A small picture of the desktop of each screen.
     pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
+    /// The virtual desktops, known while the bar has something to do with them.
+    pub desks: os::desks::Desks,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     /// Only filled while Start is open.
@@ -638,6 +779,10 @@ pub struct State {
     pub sort: Sort,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
+    /// What is selected in that list has all the room.
+    pub peek: bool,
+    /// Whether Windows can read words in pictures; asked when it first matters.
+    pub reads: Option<bool>,
     pub screen_day: i64,
     /// The network whose password is asked for.
     pub wifi_ask: Option<String>,
@@ -648,6 +793,8 @@ pub struct State {
     /// The network that is forgotten if somebody says yes.
     pub wifi_forget: Option<String>,
     pub switch: Vec<isize>,
+    /// The window under the pointer in the switcher.
+    pub pointed: Option<isize>,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
@@ -659,6 +806,8 @@ pub struct State {
     pub only: Option<String>,
     /// Where the slider for the size is, until everything is that large.
     pub size: Option<f32>,
+    /// The only screen that tells about the newest notification or code; none if all of them do.
+    pub told_on: Option<isize>,
     pub claude_ready: bool,
     pub autostart: bool,
     /// This is the copy that `--install` made.
@@ -698,6 +847,17 @@ impl Display {
     }
 }
 
+/// A row in the list of notifications.
+pub struct NoteRow {
+    /// Which one it is.
+    pub i: usize,
+    /// The older ones of the same sender.
+    pub behind: Vec<u32>,
+    /// What unfolds them, on the newest one.
+    pub group: Option<String>,
+    /// All of that sender are listed.
+    pub open: bool,
+}
 impl State {
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
@@ -706,17 +866,26 @@ impl State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
+            contrast: None,
             accent,
             now,
             user: String::new(),
+            fonts: vec![],
             user_picture: None,
             apps: vec![],
             wins: vec![],
+            away: vec![],
             owner: Default::default(),
             left_out: vec![],
             names: Default::default(),
+            profiles: Default::default(),
             active: 0,
             attention: Default::default(),
+            closed: vec![],
+            opened: vec![],
+            badges: Default::default(),
+            progress: Default::default(),
+            numbers: Default::default(),
             agents: None,
             tasks: vec![],
             jumps: vec![],
@@ -734,6 +903,7 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            saver: 0,
             can_hibernate: false,
             screens: vec![],
             mode: None,
@@ -745,15 +915,19 @@ impl State {
             keyboard_until: None,
             stats: Default::default(),
             cpu: Default::default(),
+            gpu: Default::default(),
             traffic: Default::default(),
+            adapters: vec![],
             top: vec![],
             programs: vec![],
             notes: vec![],
             notes_denied: false,
+            unfolded: None,
             toast: None,
             code: None,
             shot: None,
             volume_until: None,
+            louder: None,
             song_until: None,
             lyrics: None,
             light: None,
@@ -761,7 +935,9 @@ impl State {
             keys: None,
             bright: None,
             tray: vec![],
+            tray_drag: None,
             weather: None,
+            forecast: 0,
             towns: vec![],
             events: vec![],
             own: vec![],
@@ -774,6 +950,7 @@ impl State {
             github: vec![],
             update: Update::default(),
             desktops: Default::default(),
+            desks: Default::default(),
             wallpapers: vec![],
             recent: vec![],
             bookmarks: vec![],
@@ -793,23 +970,59 @@ impl State {
             clips: vec![],
             sort: Sort::All,
             selected: 0,
+            peek: false,
+            reads: None,
             screen_day: 0,
             wifi_ask: None,
             wifi_show: false,
             wifi_open: None,
             wifi_forget: None,
             switch: vec![],
+            pointed: None,
             monitor: 0,
             main: 0,
             bars: vec![],
             displays: vec![],
             only: None,
             size: None,
+            told_on: None,
             claude_ready: false,
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
         }
+    }
+    /// Whether things move, or are where they belong at once.
+    pub fn moves(&self) -> bool {
+        match self.cfg.look.animations {
+            Animations::Windows => self.look.animations,
+            Animations::On => true,
+            Animations::Off => false,
+        }
+    }
+    /// Whether to go easy on the battery: calm, with the wallpaper as glass, and nothing that keeps moving.
+    pub fn saving(&self) -> bool {
+        match self.cfg.look.saving {
+            Saving::Windows => self.saver != 0,
+            Saving::Always => true,
+            Saving::Never => false,
+        }
+    }
+    /// The colours for everything.
+    pub fn colour(&mut self, dark: bool, accent: Color) {
+        if let Some(c) = self.contrast {
+            self.pal = Palette::contrast(c);
+            return;
+        }
+        let look = &self.cfg.look;
+        self.pal = Palette::new(dark, accent, look.tint);
+        let line = match look.border {
+            Border::Normal => return,
+            Border::Clear if dark => Color::WHITE.alpha(0.45),
+            Border::Clear => Color::BLACK.alpha(0.30),
+            Border::Off => Color::WHITE.alpha(0.0),
+        };
+        self.pal.rim = (line, line.alpha(line.a * 0.6));
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -858,6 +1071,7 @@ impl State {
     }
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
+        let key = self.profile(key).map_or(key, |p| if p.icon.is_empty() { &p.app } else { &p.icon });
         let icons = self.icons.borrow();
         match icons.get(key) {
             Some(i) => i.clone(),
@@ -878,6 +1092,27 @@ impl State {
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
+    /// The list of notifications: the newest of each sender with the others behind it. With one sender there is nothing
+    /// to keep apart.
+    pub fn note_rows(&self) -> Vec<NoteRow> {
+        let from: Vec<_> = self.notes.iter().map(|n| format!("{}\n{}\n{}", self.sender(n), n.app, n.source.as_deref().unwrap_or(""))).collect();
+        let groups = smooth_core::toast::groups(&from);
+        let row = |i| NoteRow { i, behind: vec![], group: None, open: false };
+        if groups.len() < 2 {
+            return (0..from.len()).map(row).collect();
+        }
+        let mut out = vec![];
+        for g in groups {
+            let key = &from[g[0]];
+            let open = self.unfolded.as_ref() == Some(key);
+            let behind = g[1..].iter().map(|i| self.notes[*i].id).collect();
+            out.push(NoteRow { behind, group: (g.len() > 1).then(|| key.clone()), open, ..row(g[0]) });
+            if open {
+                out.extend(g[1..].iter().map(|i| NoteRow { open, ..row(*i) }));
+            }
+        }
+        out
+    }
     /// Is `filed` what Windows made of `balloon`, a message that came with a tray icon? Another app with the same words
     /// is not meant; a sender that is no app has no name to borrow.
     pub fn same_message(&self, balloon: &os::notify::Note, filed: &os::notify::Note) -> bool {
@@ -893,10 +1128,17 @@ impl State {
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
+        if let Some(p) = self.profile(id) {
+            return p.name.clone();
+        }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    /// The profile of a browser that a button stands for, if it is one without a shortcut on the taskbar.
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles.get(id).or_else(|| self.cfg.bar.profiles.get(id))
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -941,14 +1183,71 @@ impl State {
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+        let all = self.apps_on(monitor);
+        if self.cfg.bar.several == Several::Apart {
+            smooth_core::tasks::apart(all, &self.opened)
+        } else {
+            all
+        }
+    }
+    /// The window that a button stands for, if each has its own.
+    pub fn one(&self, t: &Task) -> Option<&os::wins::Win> {
+        let w = t.windows.first().filter(|_| self.cfg.bar.several == Several::Apart)?;
+        self.wins.iter().find(|x| x.hwnd == *w)
+    }
+    /// The picture on the bar that a window of an app has: that of the app, or one of its own.
+    pub fn icon_of(&self, id: &str, window: isize) -> String {
+        if self.cfg.bar.several == Several::Apart {
+            format!("{id}#{window}")
+        } else {
+            id.to_string()
+        }
+    }
+    /// The pinned tray icons, as they would be if the one on the pointer were let go now.
+    pub fn tray_pins(&self) -> Vec<usize> {
+        let mut bar = std::borrow::Cow::Borrowed(&self.cfg.bar);
+        if let Some(d) = self.tray_drag.as_ref().filter(|d| d.to != TrayDrop::Keep) {
+            d.pins(bar.to_mut());
+        }
+        let of = |key: &String| (0..self.tray.len()).filter(|i| self.tray[*i].available() && self.tray[*i].pin_key == *key).collect::<Vec<_>>();
+        bar.tray_pins.iter().flat_map(of).collect()
+    }
+    /// The processes that have a window.
+    pub fn windowed(&self) -> std::collections::HashSet<u32> {
+        self.wins.iter().map(|w| w.pid).collect()
+    }
+    /// All tray icons somebody wants to see, in their order for the panels.
+    pub fn tray_icons(&self) -> Vec<usize> {
+        let bar = &self.cfg.bar;
+        let mut all: Vec<usize> = (0..self.tray.len()).filter(|i| self.tray[*i].available() && !bar.tray_hidden.contains(&self.tray[*i].pin_key)).collect();
+        all.sort_by_key(|i| bar.tray_order.iter().position(|k| *k == self.tray[*i].pin_key).unwrap_or(usize::MAX));
+        if let Some(TrayDrag { key, to: TrayDrop::Among(there), .. }) = &self.tray_drag {
+            let at = |k: &String| all.iter().position(|i| self.tray[*i].pin_key == *k);
+            if let (Some(from), Some(to)) = (at(key), at(there)) {
+                smooth_core::layout::move_item(&mut all, from, to);
+            }
+        }
+        all
+    }
+    /// The apps of one screen.
+    pub fn apps_on(&self, monitor: isize) -> Vec<Task> {
         if !self.own_only(monitor) {
             return self.tasks.clone();
         }
         smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && self.belongs(w, monitor)))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
+    /// Whether somebody who points at this app gets to see its windows.
+    pub fn previewed(&self, id: &str, monitor: isize) -> bool {
+        let n = self.windows_on(id, monitor).len();
+        match self.cfg.bar.previews {
+            Previews::Always => n > 0,
+            Previews::Several => n > 1,
+            Previews::Never => false,
+        }
+    }
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
-        let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
+        let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && !self.away.contains(&w.hwnd)).collect();
         let own: Vec<_> = all.iter().copied().filter(|w| self.belongs(w, monitor)).collect();
         if own.is_empty() || !self.own_only(monitor) {
             all
@@ -971,7 +1270,17 @@ impl State {
     pub fn line(&self) -> Option<usize> {
         lyrics::line_at(self.lyrics.as_ref()?, self.music()?.now())
     }
-    pub fn pill(&self) -> Pill {
+    /// Is this a screen that tells about what is new?
+    pub fn tells(&self, monitor: isize) -> bool {
+        self.told_on.is_none_or(|m| m == monitor)
+    }
+    /// The corner of that screen that has a card for the newest notification now.
+    pub fn card(&self, monitor: isize) -> Option<Corner> {
+        let there = self.tells(monitor) && self.toast.as_ref().is_some_and(|t| t.until > Instant::now());
+        Some(self.cfg.alerts.card).filter(|c| there && *c != Corner::Off)
+    }
+    /// What the pill of that screen shows.
+    pub fn pill(&self, monitor: isize) -> Pill {
         let now = Instant::now();
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
@@ -982,20 +1291,20 @@ impl State {
         } else if self.hint.as_ref().is_some_and(|h| h.until > now) {
             Pill::Hint
         } else {
-            self.pill_below()
+            self.pill_below(monitor)
         }
     }
     /// What it shows when that moment is over.
-    pub fn pill_below(&self) -> Pill {
+    pub fn pill_below(&self, monitor: isize) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now && self.tells(monitor) && self.cfg.alerts.card == Corner::Off);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot
         } else if toast.is_some() {
             Pill::Toast
-        } else if self.code.as_ref().is_some_and(|c| c.until > now) {
+        } else if self.tells(monitor) && self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.music().is_some() && self.song_until.is_some_and(|t| t > now) {
             Pill::Media
@@ -1034,8 +1343,8 @@ impl State {
         self.silent.filter(|_| self.cfg.pill.at_rest != AtRest::Greeting).map(|t| t + SILENCE)
     }
     /// Whether the pill stays off the bar, as it has nothing to say.
-    pub fn pill_away(&self) -> bool {
-        self.cfg.pill.at_rest == AtRest::Nothing && self.pill() == Pill::Idle
+    pub fn pill_away(&self, monitor: isize) -> bool {
+        self.cfg.pill.at_rest == AtRest::Nothing && self.pill(monitor) == Pill::Idle
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
@@ -1051,6 +1360,20 @@ impl State {
             waiting
         }
     }
+    /// What an app wears on its icon: the picture of its first window that has one, or else its number.
+    pub fn badge(&self, t: &Task) -> Option<Badge> {
+        if !self.cfg.bar.badges {
+            return None;
+        }
+        let number = |id: &str| self.numbers.get(&id.to_lowercase()).cloned();
+        let of_window = || self.wins.iter().filter(|w| t.windows.contains(&w.hwnd)).find_map(|w| number(&w.aumid));
+        let picture = t.windows.iter().find_map(|w| self.badges.get(w)).cloned();
+        picture.map(Badge::Picture).or_else(|| number(&t.id).or_else(of_window).map(Badge::Number))
+    }
+    /// How far an app is with something; of several windows the one that will take longest.
+    pub fn progress(&self, t: &Task) -> Option<os::tray::Progress> {
+        t.windows.iter().filter_map(|w| self.progress.get(w)).filter(|_| self.cfg.bar.badges).min_by_key(|p| p.percent).copied()
+    }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
@@ -1062,6 +1385,10 @@ impl State {
         let own = self.own.iter().filter(|e| minutes(e.start) != 0).map(|e| (e.start, e.title.as_str()));
         events.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
     }
+    /// The address of the video call that starts then, once it is time to go there.
+    pub fn call(&self, start: i64) -> Option<&String> {
+        self.events.iter().filter(|e| e.start == start && start - self.now <= 600).find_map(|e| e.link.as_ref())
+    }
     /// What there is on one day: events of the calendars, and own ones with their numbers.
     fn planned(&self, day: Date) -> (impl Iterator<Item = &Event>, impl Iterator<Item = (usize, &OwnEvent)>) {
         let (a, b) = (day.at(0), day.add(1).at(0));
@@ -1072,18 +1399,18 @@ impl State {
         let (events, own) = self.planned(day);
         events.map(drop).chain(own.map(drop)).take(most).count()
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    /// Events of one day, own ones included, in order.
+    pub fn agenda(&self, day: Date) -> Vec<Entry> {
         let (a, b) = (day.at(0), day.add(1).at(0));
         let (events, own) = self.planned(day);
-        let mut v: Vec<_> = events.map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None)).collect();
-        v.extend(own.map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
+        let mut v: Vec<_> = events.map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None, e.link.clone())).collect();
+        v.extend(own.map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i), None)));
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
-    /// The day so many leaves of the calendar further: months when a whole one is open, otherwise weeks.
-    pub fn leaf(&self, n: i64) -> Date {
-        if self.month {
+    /// The day so many leaves of the calendar further: months when a `whole` one is open, otherwise weeks.
+    pub fn leaf(&self, n: i64, whole: bool) -> Date {
+        if whole {
             self.day.add_months(n as i32)
         } else {
             self.day.add(n * 7)
@@ -1105,6 +1432,20 @@ pub mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.apps = apps;
         st
+    }
+    #[test]
+    fn movement_and_saving_follow_windows_unless_told_otherwise() {
+        let mut st = with(vec![]);
+        for windows in [true, false] {
+            (st.look.animations, st.saver) = (windows, if windows { 2 } else { 0 });
+            let mut now = |a, s| {
+                (st.cfg.look.animations, st.cfg.look.saving) = (a, s);
+                (st.moves(), st.saving())
+            };
+            assert_eq!(now(Animations::Windows, Saving::Windows), (windows, windows));
+            assert_eq!(now(Animations::On, Saving::Always), (true, true));
+            assert_eq!(now(Animations::Off, Saving::Never), (false, false));
+        }
     }
     #[test]
     fn an_app_keeps_its_own_icon_until_the_chosen_one_is_there() {
@@ -1140,6 +1481,7 @@ pub mod tests {
             face: None,
             link: None,
             source: None,
+            asks: false,
             tray: None,
         };
         let balloon = note(0, "Mail", "there", 100);
@@ -1173,6 +1515,10 @@ pub mod tests {
         // With a single bar nothing is left out.
         st.bars = vec![1];
         assert_eq!(shown(&st, 1), "pin0 a2 b1 c1");
+        st.cfg.bar.several = Several::Apart;
+        st.opened = vec![11, 10];
+        assert_eq!(shown(&st, 1), "pin0 a1 a1 b1 c1");
+        assert_eq!(st.tasks_on(1).iter().filter_map(|t| st.one(t)).map(|w| w.hwnd).collect::<Vec<_>>(), [11, 10, 12, 13]);
     }
     #[test]
     fn screens_are_told_apart() {
@@ -1201,20 +1547,52 @@ pub mod tests {
     fn the_calendar_turns_by_what_it_shows() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.day = Date::new(2026, 1, 31);
-        assert_eq!(st.leaf(-1), Date::new(2026, 1, 24));
-        st.month = true;
-        assert_eq!([st.leaf(1), st.leaf(-2)], [Date::new(2026, 2, 28), Date::new(2025, 11, 30)]);
+        assert_eq!(st.leaf(-1, false), Date::new(2026, 1, 24));
+        assert_eq!([st.leaf(1, true), st.leaf(-2, true)], [Date::new(2026, 2, 28), Date::new(2025, 11, 30)]);
     }
     #[test]
     fn a_stale_notification_click_cannot_open_a_different_toast() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let note = |id| os::notify::Note { id, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None };
+        let note =
+            |id| os::notify::Note { id, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None, asks: false };
         st.notes.push(note(1));
         st.toast = Some(Toast { note: note(2), until: Instant::now(), to: To::Sender });
         assert_eq!(st.note(1), Some(&note(1)));
         assert_eq!(st.note(2), Some(&note(2)));
         st.notes.clear();
         assert_eq!(st.note(1), None);
+    }
+    #[test]
+    fn news_is_told_on_one_screen_or_on_all() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let until = Instant::now() + Duration::from_secs(60);
+        st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until });
+        assert_eq!([st.pill(1), st.pill(2)], [Pill::Code, Pill::Code]);
+        st.told_on = Some(2);
+        assert_eq!([st.pill(1), st.pill(2)], [Pill::Idle, Pill::Code]);
+        // The volume belongs to whoever turns it, wherever they look.
+        st.volume_until = Some(until);
+        assert_eq!([st.pill(1), st.pill(2)], [Pill::Volume, Pill::Volume]);
+    }
+    #[test]
+    fn a_stopwatch_counts_up_and_never_ends() {
+        let mut t = Timer::up(Duration::from_secs(75));
+        assert_eq!((t.shown().0.as_str(), t.over()), ("1:15", false));
+        t.paused = Some(Duration::from_secs(90));
+        t.go_on();
+        assert_eq!((t.shown().0.as_str(), t.paused), ("1:30", None));
+        assert!(Timer { ends: Instant::now(), ..Timer::new(60, false) }.over());
+    }
+    #[test]
+    fn news_is_in_the_pill_or_on_a_card() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let note = os::notify::Note { id: 1, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None, asks: false };
+        st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+        assert!(st.pill(1) == Pill::Toast && st.card(1).is_none());
+        st.cfg.alerts.card = Corner::TopRight;
+        assert!(st.pill(1) == Pill::Idle && st.card(1) == Some(Corner::TopRight));
+        st.told_on = Some(2);
+        assert_eq!([st.card(1), st.card(2)], [None, Some(Corner::TopRight)]);
     }
     pub fn track(app: &str, playing: bool) -> os::media::Track {
         let (title, artist) = ("Northern Lights".into(), "The Quiet Hours".into());
@@ -1262,32 +1640,32 @@ pub mod tests {
         assert!(st.song_news(Some(&b)).is_none(), "the pill leaves this player out");
         st.cfg.pill.quiet.clear();
         st.timer = Some(Timer { ends: Instant::now(), total: 60, paused: None, focus: false });
-        assert!(st.pill() == Pill::Timer);
+        assert!(st.pill(0) == Pill::Timer);
         st.song_until = Some(Instant::now() + Duration::from_secs(9));
-        assert!(st.pill() == Pill::Media);
+        assert!(st.pill(0) == Pill::Media);
     }
     #[test]
     fn music_that_is_left_out_is_not_in_the_pill() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.track = Some(track("video", true));
-        assert_eq!(st.pill(), Pill::Media);
+        assert_eq!(st.pill(0), Pill::Media);
         st.cfg.pill.quiet = vec!["video".into()];
-        assert_eq!(st.pill(), Pill::Idle);
+        assert_eq!(st.pill(0), Pill::Idle);
         st.track = Some(track("songs", false));
-        assert_eq!(st.pill(), Pill::Media);
+        assert_eq!(st.pill(0), Pill::Media);
         st.cfg.pill.music = false;
-        assert_eq!(st.pill(), Pill::Idle);
+        assert_eq!(st.pill(0), Pill::Idle);
     }
     #[test]
     fn music_paused_in_the_pill_stays_there() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.track = Some(track("player", false));
-        st.events = vec![Event { title: "Dentist".into(), place: String::new(), start: st.now + 600, end: st.now + 1200, all_day: false }];
-        assert!(matches!(st.pill(), Pill::Next(..)));
+        st.events = vec![Event { title: "Dentist".into(), place: String::new(), start: st.now + 600, end: st.now + 1200, all_day: false, link: None }];
+        assert!(matches!(st.pill(0), Pill::Next(..)));
         st.keys = Some(Keys { monitor: 1, width: 200.0, hold: true });
-        assert_eq!(st.pill(), Pill::Media);
+        assert_eq!(st.pill(0), Pill::Media);
         st.track = None;
-        assert!(matches!(st.pill(), Pill::Next(..)));
+        assert!(matches!(st.pill(0), Pill::Next(..)));
     }
     #[test]
     fn silent_music_gives_way_to_what_was_chosen() {
@@ -1295,22 +1673,74 @@ pub mod tests {
         st.track = Some(track("player", false));
         let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
         st.silent = ago(400);
-        assert_eq!(st.pill(), Pill::Media);
+        assert_eq!(st.pill(0), Pill::Media);
         st.cfg.pill.at_rest = AtRest::Nothing;
-        assert!(st.pill_away());
+        assert!(st.pill_away(0));
         st.silent = ago(20);
-        assert_eq!((st.pill(), st.pill_away()), (Pill::Media, false));
+        assert_eq!((st.pill(0), st.pill_away(0)), (Pill::Media, false));
         st.track = None;
-        assert!(st.pill_away());
+        assert!(st.pill_away(0));
         st.volume_until = Some(Instant::now() + Duration::from_secs(60));
-        assert!(!st.pill_away());
+        assert!(!st.pill_away(0));
+    }
+    #[test]
+    fn previews_can_be_kept_for_apps_with_several_windows() {
+        let mut st = with(vec![]);
+        for (hwnd, app) in [(1, "one"), (2, "two"), (3, "two")] {
+            st.owner.insert(hwnd, app.into());
+            st.wins.push(os::wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1 });
+        }
+        let mut shown = |p| {
+            st.cfg.bar.previews = p;
+            ["none", "one", "two"].map(|id| st.previewed(id, 1))
+        };
+        assert_eq!(shown(Previews::Always), [false, true, true]);
+        assert_eq!(shown(Previews::Several), [false, false, true]);
+        assert_eq!(shown(Previews::Never), [false; 3]);
+    }
+    #[test]
+    fn an_app_wears_the_badge_of_one_of_its_windows() {
+        let mut st = with(vec![]);
+        let task = |id: &str, windows: &[isize]| Task { id: id.into(), windows: windows.to_vec(), pinned: true };
+        let b = Bitmap::new(1, 1, vec![255; 4]);
+        st.badges.insert(11, b.clone());
+        assert!(st.badge(&task("a", &[10, 11])) == Some(Badge::Picture(b)));
+        assert!(st.badge(&task("a", &[10])).is_none() && st.badge(&task("a", &[])).is_none());
+        // An app from the Store has a number instead, also without a window.
+        st.numbers.insert("shop.chat_x!app".into(), "3".into());
+        assert!(st.badge(&task("Shop.Chat_x!App", &[])) == Some(Badge::Number("3".into())));
+        st.cfg.bar.badges = false;
+        assert!(st.badge(&task("Shop.Chat_x!App", &[])).is_none() && st.badge(&task("a", &[11])).is_none(), "switched off");
+    }
+    #[test]
+    fn an_app_shows_the_work_that_will_take_longest() {
+        let mut st = with(vec![]);
+        let at = |percent| os::tray::Progress { percent, pace: os::tray::Pace::Going };
+        st.progress = [(2, at(98)), (3, at(12)), (9, at(5))].into();
+        let mut of = |windows: &[isize], on| {
+            st.cfg.bar.badges = on;
+            st.progress(&Task { id: "a".into(), windows: windows.to_vec(), pinned: false }).map(|p| p.percent)
+        };
+        assert_eq!((of(&[1, 2, 3], true), of(&[1, 2], true), of(&[1], true), of(&[2], false)), (Some(12), Some(98), None, None));
+    }
+    #[test]
+    fn a_pinned_profile_is_known_without_a_window() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let p = |name: &str, icon: &str| Profile { app: "B".into(), name: name.into(), icon: icon.into(), command: "b.exe".into() };
+        st.cfg.bar.profiles.insert("B.2".into(), p("Work", r"C:\2.ico"));
+        assert_eq!(st.app_name("B.2"), "Work");
+        assert!(st.icon("B.2").is_none() && st.wanted.borrow().contains(r"C:\2.ico"), "its own picture is asked for");
+        // An open window knows better.
+        st.profiles.insert("B.2".into(), p("Renamed", ""));
+        assert_eq!(st.app_name("B.2"), "Renamed");
+        assert!(st.icon("B.2").is_none() && st.wanted.borrow().contains("B"));
     }
     #[test]
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let d = Date::new(2026, 12, 24);
         assert_eq!(st.count(d, 3), 0);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, link: None }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
@@ -1326,9 +1756,9 @@ pub mod tests {
         let own = |title: &str, start| OwnEvent { title: title.into(), start };
         st.now = d.at(14 * 60 + 30);
         st.own = vec![own("Later", d.at(16 * 60)), own("Dentist", d.at(15 * 60))];
-        assert_eq!(st.pill(), Pill::Next(d.at(15 * 60), "Dentist".into()));
-        st.events = vec![Event { title: "Call".into(), place: String::new(), start: d.at(14 * 60 + 45), end: d.at(15 * 60), all_day: false }];
-        assert_eq!(st.pill(), Pill::Next(d.at(14 * 60 + 45), "Call".into()));
+        assert_eq!(st.pill(0), Pill::Next(d.at(15 * 60), "Dentist".into()));
+        st.events = vec![Event { title: "Call".into(), place: String::new(), start: d.at(14 * 60 + 45), end: d.at(15 * 60), all_day: false, link: None }];
+        assert_eq!(st.pill(0), Pill::Next(d.at(14 * 60 + 45), "Call".into()));
         // One without a time is kept at midnight, and does not start then.
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];

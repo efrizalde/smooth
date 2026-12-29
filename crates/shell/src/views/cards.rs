@@ -9,7 +9,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::config::{Count, Island, Tile};
-use smooth_core::date::{countdown, Date};
+use smooth_core::date::Date;
 use smooth_core::i18n::{capital, long_date, month_year, span, tr, weekday_short};
 use smooth_core::slash::Word;
 use smooth_core::{rect, Rect};
@@ -94,6 +94,12 @@ fn devices(st: &State) -> usize {
     }
 }
 const TRAY: usize = 14;
+fn icons_height(st: &State) -> f32 {
+    match st.tray_icons().len() {
+        0 => 0.0,
+        n => HEAD + n.div_ceil(TRAY) as f32 * 42.0 + GAP,
+    }
+}
 
 pub fn height(st: &State, ctx: Ctx, w: &What) -> f32 {
     let volume = if st.sound.devices.is_empty() { 0.0 } else { GAP + 44.0 };
@@ -103,23 +109,21 @@ pub fn height(st: &State, ctx: Ctx, w: &What) -> f32 {
         What::Part(Part::Calendar) => 306.0,
         What::Part(Part::Todo) => GAP + HINT + if st.todos.is_empty() { NOTE } else { st.todos.len() as f32 * row_height(Tab::Todo) + 12.0 },
         What::Part(Part::Notes) if st.notes.is_empty() => NOTE + if st.notes_denied { GAP + BUTTON } else { 0.0 },
-        What::Part(Part::Notes) => st.notes.len() as f32 * row_height(Tab::Notes) + 12.0 + GAP + BUTTON,
+        What::Part(Part::Notes) => st.note_rows().len() as f32 * row_height(Tab::Notes) + 12.0 + GAP + BUTTON,
         What::Weather if no_weather(st).is_some() => NOTE + GAP + BUTTON,
         What::Weather => 96.0 + GAP + 102.0 + GAP + 118.0,
         What::Quick(Quick::Main) => {
-            let icons = quick::tray(st).len();
-            let tray = if icons > 0 { HEAD + icons.div_ceil(TRAY) as f32 * 42.0 + GAP } else { 0.0 };
             let below = |h: f32| if h > 0.0 { h + GAP } else { 0.0 };
             let (large, small) = (quick::tiles(st, true).len(), quick::tiles(st, false).len());
-            below(if large > 0 { 98.0 } else { 0.0 }) + 40.0 + GAP + below(stack(small.div_ceil(4), 42.0)) + tray + BUTTON
+            below(if large > 0 { 98.0 } else { 0.0 }) + 40.0 + GAP + below(stack(small.div_ceil(4), 42.0)) + icons_height(st) + BUTTON
         }
         What::Quick(Quick::Sound) => 44.0 + GAP + HEAD + (st.sound.devices.len() as f32 * 44.0).max(quick::session_height(st) + 8.0),
         What::Quick(Quick::Wifi) => 58.0 + GAP + (st.wifi_ask.is_some() as u8 + left(st).is_some() as u8) as f32 * (38.0 + GAP) + pairs(networks(st)) + GAP + BUTTON,
         What::Quick(Quick::Bluetooth) => 58.0 + GAP + pairs(devices(st)) + GAP + BUTTON,
         What::Quick(Quick::Power) => choices(st) + GAP + BUTTON,
-        What::Quick(Quick::Tray) => match quick::tray(st).len() {
+        What::Quick(Quick::Tray) => match quick::every_tray(st).len() {
             0 => NOTE,
-            n => HEAD + n.div_ceil(TRAY) as f32 * 42.0 + GAP + HEAD + stack(n.div_ceil(2), 44.0),
+            n => icons_height(st) + HEAD + stack(n.div_ceil(2), 44.0),
         },
         What::Widget(Island::Ai) => match packed(st).1 {
             h if h <= 0.0 => NOTE + GAP + BUTTON,
@@ -201,7 +205,7 @@ fn nothing(ui: &mut Ui, a: Rect, glyph: char, title: &str, sub: &str) {
 /// What can be typed here, for whoever does not know yet. A click types the beginning.
 fn hint(ui: &mut Ui, r: Rect, word: Word, label: &str) {
     let (c, e) = (ui.c, word.entry());
-    ui.p.fill(r, 14.0, c.well);
+    ui.plate(r, 14.0, c.well);
     ui.spot(r, label, 14.0, Act::Fill(format!("/{} ", e.word)));
     let mut a = r.inset(14.0, 0.0);
     ui.p.icon(g::ADD, a.cut_left(18.0), 14.0, c.dim);
@@ -213,7 +217,7 @@ fn hint(ui: &mut Ui, r: Rect, word: Word, label: &str) {
         return ui.text(&example, a, 13.0, 400, c.dim);
     }
     let k = a.cut_right(w).center(w, 24.0);
-    ui.p.fill(k, 7.0, c.track);
+    ui.plate(k, 7.0, c.track);
     ui.center(&example, k, 12.0, 400, c.dim);
     ui.text(label, a, 13.0, 400, c.dim);
 }
@@ -278,29 +282,29 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     a.cut_top(GAP);
     let hours = a.cut_top(102.0);
     ui.card(hours);
-    for (r, (h, t, s, rain)) in hours.inset(8.0, 12.0).columns(12, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
-        ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
-        sky(ui, *s, (6..21).contains(h), rect(r.x, r.y + 18.0, r.w, 24.0), 18.0);
-        ui.center(&degrees(st, *t), rect(r.x, r.y + 44.0, r.w, 18.0), 13.0, 600, c.text);
-        if *rain >= 10.0 {
-            ui.center(&smooth_core::i18n::percent(rain.round()), rect(r.x, r.y + 63.0, r.w, 14.0), 10.5, 400, c.accent);
+    for (r, h) in hours.inset(8.0, 12.0).columns(12, 0.0).into_iter().zip(w.hours.iter().filter(|h| (h.date, h.hour as i64) >= (w.at.0, w.at.1 / 60)).step_by(2)) {
+        ui.center(&st.clock(h.hour as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
+        sky(ui, h.sky, h.light, rect(r.x, r.y + 18.0, r.w, 24.0), 18.0);
+        ui.center(&degrees(st, h.temp), rect(r.x, r.y + 44.0, r.w, 18.0), 13.0, 600, c.text);
+        if h.rain >= 10.0 {
+            ui.center(&smooth_core::i18n::percent(h.rain.round()), rect(r.x, r.y + 63.0, r.w, 14.0), 10.5, 400, c.accent);
         }
     }
     a.cut_top(GAP);
     let days = &w.days[..w.days.len().min(7)];
-    let (lo, hi) = days.iter().fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
-    for (n, (r, (d, l, h, s))) in a.cut_top(118.0).columns(days.len().max(1), GAP).into_iter().zip(days).enumerate() {
-        ui.p.fill(r, 16.0, if n == 0 { c.raised } else { c.card });
+    let (lo, hi) = days.iter().fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.low), m.1.max(d.high)));
+    for (n, (r, d)) in a.cut_top(118.0).columns(days.len().max(1), GAP).into_iter().zip(days).enumerate() {
+        ui.plate(r, 16.0, if n == 0 { c.raised } else { c.card });
         let line = |y, h| rect(r.x + 4.0, r.y + y, r.w - 8.0, h);
-        let name = if n == 0 { tr("Today").to_string() } else { capital(weekday_short(d.weekday()).trim_end_matches('.')) };
+        let name = if n == 0 { tr("Today").to_string() } else { capital(weekday_short(d.date.weekday()).trim_end_matches('.')) };
         ui.center(&name, line(10.0, 18.0), 12.0, if n == 0 { 600 } else { 400 }, if n == 0 { c.text } else { c.dim });
-        sky(ui, *s, true, line(30.0, 28.0), 22.0);
-        ui.center(&degrees(st, *h), line(61.0, 18.0), 14.0, 600, c.text);
-        ui.center(&degrees(st, *l), line(79.0, 16.0), 12.0, 400, c.faint);
+        sky(ui, d.sky, true, line(30.0, 28.0), 22.0);
+        ui.center(&degrees(st, d.high), line(61.0, 18.0), 14.0, 600, c.text);
+        ui.center(&degrees(st, d.low), line(79.0, 16.0), 12.0, 400, c.faint);
         // From the coldest to the warmest of all these days.
         let (bar, k) = (rect(r.x + 14.0, r.bottom() - 16.0, r.w - 28.0, 4.0), (hi - lo).max(1.0));
         ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill_gradient(rect(bar.x + bar.w * (l - lo) / k, bar.y, (bar.w * (h - l) / k).max(4.0), 4.0), 2.0, &[(0.0, c.accent), (1.0, c.warn)], true);
+        ui.p.fill_gradient(rect(bar.x + bar.w * (d.low - lo) / k, bar.y, (bar.w * (d.high - d.low) / k).max(4.0), 4.0), 2.0, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
 
@@ -357,7 +361,7 @@ fn notes(ui: &mut Ui, mut a: Rect) {
         return nothing(ui, a, g::BELL, tr("No notifications"), tr("Enjoy the quiet"));
     }
     ui.card(rect(a.x, a.y, a.w, a.h - GAP - BUTTON));
-    home::list(ui, rect(a.x + 6.0, a.y + 6.0, a.w - 12.0, st.notes.len() as f32 * row_height(Tab::Notes)), Tab::Notes);
+    home::list(ui, rect(a.x + 6.0, a.y + 6.0, a.w - 12.0, st.note_rows().len() as f32 * row_height(Tab::Notes)), Tab::Notes);
     ui.button(a.cut_bottom(BUTTON), None, tr("Clear everything"), Kind::Normal, Act::NotesClear);
 }
 
@@ -370,7 +374,11 @@ fn timer(ui: &mut Ui, mut a: Rect) {
         for (n, r) in a.columns(MINUTES.len() + 1, GAP).into_iter().enumerate() {
             let last = MINUTES.get(n).is_none();
             let (m, back, ink) = if last { (focus, c.accent, c.on_accent) } else { (MINUTES[n], c.card, c.text) };
-            ui.p.fill(r, 16.0, back);
+            if last {
+                ui.p.fill(r, 16.0, back);
+            } else {
+                ui.plate(r, 16.0, back);
+            }
             ui.center(&m.to_string(), rect(r.x, r.cy() - 26.0, r.w, 32.0), 26.0, 600, ink);
             let what = if last { tr("Focus") } else { tr("min") };
             ui.center(what, rect(r.x + 4.0, r.cy() + 8.0, r.w - 8.0, 18.0), 12.0, if last { 600 } else { 400 }, if last { ink } else { c.dim });
@@ -381,9 +389,9 @@ fn timer(ui: &mut Ui, mut a: Rect) {
     };
     ui.card(a);
     let mut a = a.inset(20.0, 0.0);
-    let left = t.left().as_secs_f32();
+    let (time, full) = t.shown();
     let ring = a.cut_left(68.0);
-    ui.p.ring(ring.cx(), ring.cy(), 29.0, 7.0, left / t.total.max(1) as f32, c.accent, c.track);
+    ui.p.ring(ring.cx(), ring.cy(), 29.0, 7.0, full, c.accent, c.track);
     ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, ring, 18.0, c.dim);
     a.cut_left(18.0);
     let mut end = |ui: &mut Ui, glyph, label: &str, act| {
@@ -394,14 +402,22 @@ fn timer(ui: &mut Ui, mut a: Rect) {
     end(ui, g::CLOSE, tr("End"), Act::TimerStop);
     let (glyph, label) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
     end(ui, glyph, label, Act::TimerPause);
-    ui.text(&countdown(left.ceil() as i64), rect(a.x, a.cy() - 30.0, a.w, 38.0), 34.0, 600, c.text);
-    ui.text(if t.focus { tr("Focus: alerts are quiet") } else { tr("Timer") }, rect(a.x, a.cy() + 11.0, a.w, 18.0), 12.5, 400, c.dim);
+    ui.text(&time, rect(a.x, a.cy() - 30.0, a.w, 38.0), 34.0, 600, c.text);
+    ui.text(home::timer_name(t), rect(a.x, a.cy() + 11.0, a.w, 18.0), 12.5, 400, c.dim);
 }
 
+/// The back of something that can be on.
+fn tile(ui: &Ui, r: Rect, radius: f32, on: bool) {
+    if on {
+        ui.chosen(r, radius, 0.24);
+    } else {
+        ui.plate(r, radius, ui.c.card);
+    }
+}
 /// A tile that switches, with an arrow that leads to its card.
 fn tall(ui: &mut Ui, r: Rect, t: Tile) {
     let (c, s) = (ui.c, quick::wide(ui.st, t));
-    ui.p.fill(r, 17.0, if s.on { c.accent.alpha(0.24) } else { c.card });
+    tile(ui, r, 17.0, s.on);
     let name = format!("{}: {}", s.title, s.sub);
     let role = s.role();
     let spot = ui.spot(r, &name, 17.0, s.act);
@@ -439,7 +455,11 @@ fn everything(ui: &mut Ui, mut a: Rect) {
         for (r, t) in a.cut_top(42.0).columns(4, GAP).into_iter().zip(tiles) {
             let (glyph, label, on, act) = quick::short(st, c.dark, *t);
             let lit = on == Some(true);
-            ui.p.fill(r, 14.0, if lit { c.accent } else { c.card });
+            if lit {
+                ui.p.fill(r, 14.0, c.accent);
+            } else {
+                ui.plate(r, 14.0, c.card);
+            }
             let ink = if lit { c.on_accent } else { c.text };
             ui.p.icon(glyph, rect(r.x + 12.0, r.y, 20.0, r.h), 16.0, ink);
             ui.text(label, rect(r.x + 42.0, r.y, r.w - 50.0, r.h), 12.5, if lit { 600 } else { 400 }, ink);
@@ -456,7 +476,7 @@ fn everything(ui: &mut Ui, mut a: Rect) {
 }
 /// What other programs keep in the notification area.
 fn icons(ui: &mut Ui, a: &mut Rect) {
-    let all = quick::tray(ui.st);
+    let all = ui.st.tray_icons();
     if all.is_empty() {
         return;
     }
@@ -469,7 +489,7 @@ fn icons(ui: &mut Ui, a: &mut Rect) {
     a.cut_top(GAP);
 }
 fn tray(ui: &mut Ui, mut a: Rect) {
-    let all = quick::tray(ui.st);
+    let all = quick::every_tray(ui.st);
     if all.is_empty() {
         return nothing(ui, a, g::APPS, tr("No tray icons"), "");
     }
@@ -486,7 +506,7 @@ fn tray(ui: &mut Ui, mut a: Rect) {
 /// What a radio is connected to, and its switch.
 fn radio(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: Option<bool>, act: Act) {
     let (c, lit) = (ui.c, on == Some(true));
-    ui.p.fill(r, 16.0, if lit { c.accent.alpha(0.24) } else { c.card });
+    tile(ui, r, 16.0, lit);
     if on.is_some() {
         ui.toggle(r, 16.0, 16.0, lit, title, act);
     }
@@ -538,7 +558,7 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
         for (w, r) in row.iter().zip(a.cut_top(48.0).columns(2, GAP)) {
             // The one that is asked about above stands out.
             let asked = st.wifi_ask.as_deref() == Some(&w.ssid) || leaving == Some(w);
-            ui.p.fill(r, 12.0, if asked { c.raised } else { c.card });
+            ui.plate(r, 12.0, if asked { c.raised } else { c.card });
             quick::network(ui, r, w);
         }
         a.cut_top(GAP);
@@ -557,7 +577,7 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     }
     for row in st.net.devices.chunks(2) {
         for (d, r) in row.iter().zip(a.cut_top(48.0).columns(2, GAP)) {
-            ui.p.fill(r, 12.0, c.card);
+            ui.plate(r, 12.0, c.card);
             quick::paired(ui, r, d);
         }
         a.cut_top(GAP);
@@ -682,7 +702,7 @@ fn processor(ui: &mut Ui, r: Rect) {
 }
 fn memory(ui: &mut Ui, r: Rect) {
     let (s, c) = (&ui.st.stats, ui.c);
-    let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+    let v = super::bar::part(s.mem_used, s.mem_total);
     ui.card(r);
     let q = rect(r.x, r.y + 20.0, r.w, 146.0);
     ui.p.ring(q.cx(), q.cy(), 66.0, 13.0, v, load_color(&c, v), c.track);
@@ -699,7 +719,7 @@ fn hardest(ui: &mut Ui, mut a: Rect, memory: bool) {
     for p in st.top.iter().take(widgets::TOP) {
         let r = a.cut_top(36.0);
         let r = rect(r.x, r.y, r.w, 33.0);
-        ui.p.fill(r, 10.0, c.well);
+        ui.plate(r, 10.0, c.well);
         ui.p.fill(rect(r.x, r.y, (r.w * of(p) / most).max(20.0), r.h), 10.0, c.card);
         let mut q = r.inset(10.0, 0.0);
         ui.picture(&IconRef::App(p.exe.clone()), q.cut_left(22.0).center(22.0, 22.0));
@@ -715,7 +735,8 @@ fn network(ui: &mut Ui, a: Rect) {
     ui.card(r);
     ui.p.icon(net_glyph(st), rect(r.x + 10.0, r.y + 12.0, 16.0, 16.0), 13.0, c.dim);
     ui.text(tr("Network"), rect(r.x + 32.0, r.y + 11.0, r.w - 38.0, 18.0), 12.0, 400, c.dim);
-    ui.text(if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+    let name = if st.cfg.bar.adapter.is_empty() { &st.net.name } else { &st.stats.adapter };
+    ui.text(if name.is_empty() { tr("Not connected") } else { name }, rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
     for down in [true, false] {
         left.cut_top(GAP);
         widgets::flow(ui, left.cut_top(64.0), down);
@@ -733,7 +754,7 @@ fn wallpaper(ui: &mut Ui, mut a: Rect) {
         for (p, r) in row.iter().zip(a.cut_top(90.0).columns(4, GAP)) {
             match st.icon(&format!("wall:{p}")) {
                 Some(b) => ui.p.image(&b, r, 12.0, 1.0),
-                None => ui.p.fill(r, 12.0, ui.c.card),
+                None => ui.plate(r, 12.0, ui.c.card),
             }
             ui.spot(r, &smooth_platform::util::file_stem(p), 12.0, Act::Wallpaper(p.clone()));
         }
